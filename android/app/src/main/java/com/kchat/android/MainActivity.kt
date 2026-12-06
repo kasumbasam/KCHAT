@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
                 var loading by remember { mutableStateOf(false) }
                 var tab by remember { mutableStateOf("CHATS") }
                 var groupSocket by remember { mutableStateOf<WebSocket?>(null) }
+                var personalSocket by remember { mutableStateOf<WebSocket?>(null) }
                 val scope = rememberCoroutineScope()
                 val bearer = "Bearer ${token.orEmpty()}"
 
@@ -235,7 +236,7 @@ class MainActivity : ComponentActivity() {
                                 TextButton(onClick = { scope.launch {
                                     loading = true
                                     try { api.logout(bearer) } catch (_: Exception) { }
-                                    closeGroupSocket(); store.clear(); token = null; contacts = emptyList(); groups = emptyList(); username = ""; loading = false
+                                    closeGroupSocket(); personalSocket?.close(1000, "Logout"); personalSocket = null; store.clear(); token = null; contacts = emptyList(); groups = emptyList(); username = ""; loading = false
                                 } }) { Text("Log out", color = Cyan) }
                             }
                             Spacer(Modifier.height(18.dp))
