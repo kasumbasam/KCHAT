@@ -61,6 +61,23 @@ class MainActivity : ComponentActivity() {
                     groupSocket = null
                 }
 
+                fun connectPersonalSocket(savedToken: String, currentUsername: String) {
+                    personalSocket?.close(1000, "Reconnect")
+                    val encoded = URLEncoder.encode(savedToken, "UTF-8")
+                    val wsUrl = BuildConfig.KCHAT_BASE_URL.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://").trimEnd('/') + "/ws/$currentUsername?token=$encoded"
+                    personalSocket = KchatApiFactory.httpClient.newWebSocket(Request.Builder().url(wsUrl).build(), object : WebSocketListener() {
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            try {
+                                val obj = JSONObject(text)
+                                if (obj.optString("type") == "private") {
+                                    val incoming = KchatMessage(id = obj.optString("id"), username = obj.optString("username"), text = obj.optString("text"), status = obj.optString("status"), created_at = obj.optString("created_at"))
+                                    runOnUiThread { if (selectedPeer.equals(incoming.username, true)) messages = messages + incoming }
+                                }
+                            } catch (_: Exception) { }
+                        }
+                    })
+                }
+
                 suspend fun refreshHome(savedToken: String) {
                     val auth = "Bearer $savedToken"
                     val session = api.session(auth)
@@ -70,6 +87,7 @@ class MainActivity : ComponentActivity() {
                         return
                     }
                     username = session.username.orEmpty()
+                    connectPersonalSocket(savedToken, username)
                     contacts = api.contacts(auth).contacts
                     groups = api.groups(auth).groups
                 }
