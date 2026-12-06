@@ -19,6 +19,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import retrofit2.HttpException
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -80,7 +81,14 @@ class MainActivity : ComponentActivity() {
 
                 suspend fun refreshHome(savedToken: String) {
                     val auth = "Bearer $savedToken"
-                    val session = api.session(auth)
+                    val session = try { api.session(auth) } catch (failure: HttpException) {
+                        if (failure.code() == 401) {
+                            store.clear(); token = null
+                            error = "Your saved session expired. Please sign in again."
+                            return
+                        }
+                        throw failure
+                    }
                     if (!session.success) {
                         store.clear(); token = null
                         error = session.error ?: "Your session expired. Please sign in again."
@@ -187,7 +195,9 @@ class MainActivity : ComponentActivity() {
                                             store.save(result.token); token = result.token; password = ""
                                             refreshHome(result.token)
                                         } else error = result.error ?: "Sign in failed."
-                                    } catch (_: Exception) { error = "Could not sign in. Check your internet and account details." }
+                                    } catch (failure: HttpException) {
+                                        error = if (failure.code() == 401) "Incorrect phone number or password." else "KCHAT could not sign you in (HTTP ${failure.code()})."
+                                    } catch (_: Exception) { error = "Could not sign in. Check your internet connection." }
                                     finally { loading = false }
                                 } },
                                 enabled = identifier.isNotBlank() && password.isNotBlank() && !loading,
