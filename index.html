@@ -283,9 +283,9 @@ hr {
     border-bottom:1px solid var(--border);
     padding:0 5px;
 }
-.whatsapp-tab-btn{min-width:0;font-size:15px;letter-spacing:.02em}
+.kchat-tab-btn{min-width:0;font-size:15px;letter-spacing:.02em}
 
-.whatsapp-tab-btn {
+.kchat-tab-btn {
     flex:1;
     background:none;
     border:0;
@@ -298,7 +298,7 @@ hr {
     border-bottom:3px solid transparent;
 }
 
-.whatsapp-tab-btn.active {
+.kchat-tab-btn.active {
     color:var(--accent);
     border-bottom-color:var(--accent);
 }
@@ -2295,10 +2295,10 @@ html, body {
 
             <!-- KCHAT PRIMARY NAVIGATION -->
             <div class="whatsapp-tabs">
-                <button class="whatsapp-tab-btn active" data-tab="chat">CHAT</button>
-                <button class="whatsapp-tab-btn" data-tab="group">GROUP</button>
-                <button class="whatsapp-tab-btn" data-tab="call">CALL</button>
-                <button class="whatsapp-tab-btn" data-tab="status">STORIES</button>
+                <button class="kchat-tab-btn active" data-tab="chat">CHAT</button>
+                <button class="kchat-tab-btn" data-tab="group">GROUP</button>
+                <button class="kchat-tab-btn" data-tab="call">CALL</button>
+                <button class="kchat-tab-btn" data-tab="status">STORIES</button>
             </div>
 
             <div class="filter-row">
@@ -3711,7 +3711,7 @@ function openKchatUpdatesScreen() {
     status.style.setProperty("visibility", "visible", "important");
     status.style.setProperty("z-index", "9999", "important");
 
-    document.querySelectorAll(".whatsapp-tab-btn").forEach(button => {
+    document.querySelectorAll(".kchat-tab-btn").forEach(button => {
         button.classList.toggle("active", button.dataset.tab === "status");
     });
     hide($("chatScreen"));
@@ -3738,14 +3738,14 @@ function closeKchatUpdatesScreen(nextTab = "chat") {
         hide(status);
     }
     activeTab = nextTab;
-    document.querySelectorAll(".whatsapp-tab-btn").forEach(button => {
+    document.querySelectorAll(".kchat-tab-btn").forEach(button => {
         button.classList.toggle("active", button.dataset.tab === nextTab);
     });
 }
 
 document.addEventListener("click", event => {
     const target = event.target instanceof Element ? event.target : event.target && event.target.parentElement;
-    const statusButton = target && target.closest('.whatsapp-tab-btn[data-tab="status"], [data-main-nav="status"]');
+    const statusButton = target && target.closest('.kchat-tab-btn[data-tab="status"], [data-main-nav="status"]');
     if (!statusButton) return;
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -6327,7 +6327,7 @@ document.querySelectorAll("[data-main-nav]").forEach(button=>button.addEventList
     if (tab !== "status" || !$("statusScreen")?.classList.contains("hidden")) cancelVoiceRecordingWhenLeavingChat();
     if(tab==="status")return;
     closeKchatUpdatesScreen(tab);
-    document.querySelectorAll(".whatsapp-tab-btn").forEach(item=>item.classList.toggle("active",item.dataset.tab===tab));
+    document.querySelectorAll(".kchat-tab-btn").forEach(item=>item.classList.toggle("active",item.dataset.tab===tab));
     if(tab==="chat"){
         // Always return to the full inbox, not a stale Groups/Hidden filter.
         activeFilter="all";
@@ -6406,10 +6406,10 @@ function navigateKchatSwipeTab(tab) {
 })();
 
 // WhatsApp Tabs (CHAT, CALLS, STATUS) Switching Logic
-document.querySelectorAll(".whatsapp-tab-btn").forEach(button => {
+document.querySelectorAll(".kchat-tab-btn").forEach(button => {
     button.addEventListener("click", () => {
         cancelVoiceRecordingWhenLeavingChat();
-        document.querySelectorAll(".whatsapp-tab-btn").forEach(item => item.classList.remove("active"));
+        document.querySelectorAll(".kchat-tab-btn").forEach(item => item.classList.remove("active"));
         button.classList.add("active");
         activeTab = button.dataset.tab;
         if (activeTab === "status") {
@@ -7755,8 +7755,8 @@ async function openDeviceContactPicker() {
 }
 $("newChatButton").addEventListener("click", () => {
     activeTab = "contacts";
-    document.querySelectorAll(".whatsapp-tab-btn").forEach(item => item.classList.remove("active"));
-    document.querySelector('.whatsapp-tab-btn[data-tab="chat"]')?.classList.add("active");
+    document.querySelectorAll(".kchat-tab-btn").forEach(item => item.classList.remove("active"));
+    document.querySelector('.kchat-tab-btn[data-tab="chat"]')?.classList.add("active");
     $("appScreen").classList.remove("mobile-chat-open");
     hide($("chatScreen"));
     show($("welcomeScreen"));
