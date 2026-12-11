@@ -1,23 +1,11 @@
-# Python build and cache artifacts
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+*-debug.log
+firestore-debug.log
+firebase-debug.log
 __pycache__/
-*.py[cod]
-*.pyo
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-*.egg-info/
-.venv/
-venv/
-
-# Local test evidence (JSON reports and screenshots stay out of the repo)
-test-results/
-
-# FreeCode workspace artifacts
-.freecode/
-.freecode-source-ready
-
-# Local archives
-*.zip
-
-# Deployment credentials (private SSH keys must never enter the repository)
-.deploy/
+*.pyc

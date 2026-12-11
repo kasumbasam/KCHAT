@@ -1,0 +1,8 @@
+{
+  "name": "KCHAT",
+  "description": "KCHAT real-time messaging with private chats, groups, calls, stories, channels, and KCHAT AI assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

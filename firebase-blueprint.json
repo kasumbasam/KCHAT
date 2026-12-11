@@ -1,0 +1,402 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private KCHAT user account, preferences, and privacy settings",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "about": { "type": "string" },
+        "phoneNumber": { "type": "string" },
+        "theme": { "type": "string", "enum": ["dark", "light"] },
+        "font": { "type": "string", "enum": ["caveat", "kalam", "patrick", "lora", "playfair", "pacifico"] },
+        "dndMode": { "type": "boolean" },
+        "storyExpiryHours": { "type": "integer" },
+        "privacyLastSeen": { "type": "string" },
+        "privacyOnline": { "type": "string" },
+        "privacyPhoto": { "type": "string" },
+        "privacyAbout": { "type": "string" },
+        "readReceipts": { "type": "boolean" },
+        "deliveryReceipts": { "type": "boolean" },
+        "antiRevoke": { "type": "boolean" },
+        "defaultDisappearingSeconds": { "type": "integer" },
+        "customLists": { "type": "array" },
+        "recoveryCodeHint": { "type": "string" },
+        "lastBackupText": { "type": "string" },
+        "linkedDevices": { "type": "array" },
+        "language": { "type": "string" },
+        "appIcon": { "type": "string" },
+        "inAppBrowserEnabled": { "type": "boolean" },
+        "whoCanSendMessages": { "type": "string", "enum": ["everyone", "contacts"] },
+        "whoCanViewProfile": { "type": "string", "enum": ["everyone", "contacts", "nobody"] },
+        "whoCanAddToGroups": { "type": "string", "enum": ["everyone", "contacts", "nobody"] },
+        "whoCanInvite": { "type": "string", "enum": ["everyone", "contacts", "nobody"] },
+        "voiceChangerPreset": { "type": "string" },
+        "msgArrivedSoundEnabled": { "type": "boolean" },
+        "msgArrivedSoundStyle": { "type": "string" },
+        "audiousArrivalSoundEnabled": { "type": "boolean" },
+        "audiousArrivalSoundStyle": { "type": "string" },
+        "automationEnabled": { "type": "boolean" },
+        "automationScope": { "type": "string" },
+        "automationTargetIds": { "type": "array" },
+        "automationPersona": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "username", "about", "theme", "font", "dndMode",
+        "storyExpiryHours", "privacyLastSeen", "privacyOnline",
+        "privacyPhoto", "privacyAbout", "readReceipts", "deliveryReceipts",
+        "antiRevoke", "defaultDisappearingSeconds", "customLists",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Shareable KCHAT directory profile without PII",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "usernameLower": { "type": "string" },
+        "about": { "type": "string" },
+        "photoData": { "type": "string" },
+        "onlineStatus": { "type": "boolean" },
+        "lastSeenLabel": { "type": "string" },
+        "whoCanSendMessages": { "type": "string" },
+        "whoCanViewProfile": { "type": "string" },
+        "whoCanAddToGroups": { "type": "string" },
+        "whoCanInvite": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "username", "usernameLower", "about",
+        "onlineStatus", "lastSeenLabel", "createdAt", "updatedAt"
+      ]
+    },
+    "ContactEntry": {
+      "title": "ContactEntry",
+      "description": "Saved contact and per-chat preferences for a user",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "contactUid": { "type": "string" },
+        "contactUsername": { "type": "string" },
+        "contactAbout": { "type": "string" },
+        "contactPhotoData": { "type": "string" },
+        "pinned": { "type": "boolean" },
+        "hidden": { "type": "boolean" },
+        "muted": { "type": "boolean" },
+        "favorite": { "type": "boolean" },
+        "blocked": { "type": "boolean" },
+        "listTag": { "type": "string" },
+        "theme": { "type": "string" },
+        "wallpaper": { "type": "string" },
+        "customWallpaperData": { "type": "string" },
+        "disappearingSeconds": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "contactUid", "contactUsername", "contactAbout",
+        "pinned", "hidden", "muted", "favorite", "blocked",
+        "listTag", "theme", "wallpaper", "disappearingSeconds",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "PrivateChat": {
+      "title": "PrivateChat",
+      "description": "1-to-1 private conversation metadata",
+      "type": "object",
+      "properties": {
+        "participantUids": { "type": "array" },
+        "participantNames": { "type": "array" },
+        "lastMessageText": { "type": "string" },
+        "lastMessageType": { "type": "string" },
+        "lastMessageSenderId": { "type": "string" },
+        "lastMessageSenderName": { "type": "string" },
+        "lastMessageStatus": { "type": "string", "enum": ["sent", "delivered", "read"] },
+        "pinnedMessageId": { "type": "string" },
+        "pinnedMessageText": { "type": "string" },
+        "disappearingSeconds": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "participantUids", "participantNames", "lastMessageText",
+        "lastMessageSenderId", "lastMessageSenderName", "lastMessageStatus",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "PrivateMessage": {
+      "title": "PrivateMessage",
+      "description": "Message in a 1-to-1 private chat",
+      "type": "object",
+      "properties": {
+        "participantUids": { "type": "array" },
+        "senderId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "text": { "type": "string" },
+        "messageType": { "type": "string", "enum": ["text", "image", "voice", "document"] },
+        "mediaData": { "type": "string" },
+        "mediaName": { "type": "string" },
+        "replyToId": { "type": "string" },
+        "replyToText": { "type": "string" },
+        "replyToSender": { "type": "string" },
+        "status": { "type": "string", "enum": ["sent", "delivered", "read"] },
+        "pinned": { "type": "boolean" },
+        "starred": { "type": "boolean" },
+        "edited": { "type": "boolean" },
+        "revoked": { "type": "boolean" },
+        "hiddenBy": { "type": "array" },
+        "expiresAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "participantUids", "senderId", "senderName", "text", "messageType",
+        "status", "pinned", "starred", "edited", "revoked", "hiddenBy",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "ChatGroup": {
+      "title": "ChatGroup",
+      "description": "Group conversation room",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "creatorId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "memberNames": { "type": "array" },
+        "lastMessageText": { "type": "string" },
+        "lastMessageSenderName": { "type": "string" },
+        "pinnedMessageText": { "type": "string" },
+        "theme": { "type": "string" },
+        "wallpaper": { "type": "string" },
+        "voiceChatActive": { "type": "boolean" },
+        "voiceChatStartedBy": { "type": "string" },
+        "voiceChatParticipantUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "name", "creatorId", "memberUids", "memberNames",
+        "lastMessageText", "lastMessageSenderName", "createdAt", "updatedAt"
+      ]
+    },
+    "GroupMessage": {
+      "title": "GroupMessage",
+      "description": "Message in a group chat",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "senderId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "text": { "type": "string" },
+        "messageType": { "type": "string", "enum": ["text", "image", "voice", "document"] },
+        "mediaData": { "type": "string" },
+        "mediaName": { "type": "string" },
+        "replyToId": { "type": "string" },
+        "replyToText": { "type": "string" },
+        "replyToSender": { "type": "string" },
+        "pinned": { "type": "boolean" },
+        "starred": { "type": "boolean" },
+        "edited": { "type": "boolean" },
+        "revoked": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "memberUids", "senderId", "senderName", "text", "messageType",
+        "pinned", "starred", "edited", "revoked", "createdAt", "updatedAt"
+      ]
+    },
+    "CallRecord": {
+      "title": "CallRecord",
+      "description": "Voice or video call record and live call state",
+      "type": "object",
+      "properties": {
+        "callerId": { "type": "string" },
+        "callerName": { "type": "string" },
+        "calleeId": { "type": "string" },
+        "calleeName": { "type": "string" },
+        "participantUids": { "type": "array" },
+        "callType": { "type": "string", "enum": ["audio", "video"] },
+        "status": { "type": "string", "enum": ["ringing", "connected", "ended", "missed"] },
+        "durationSeconds": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "callerId", "callerName", "calleeId", "calleeName",
+        "participantUids", "callType", "status", "durationSeconds",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "StoryItem": {
+      "title": "StoryItem",
+      "description": "24-hour KCHAT story/status update",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorPhotoData": { "type": "string" },
+        "storyType": { "type": "string", "enum": ["text", "image", "voice"] },
+        "text": { "type": "string" },
+        "mediaData": { "type": "string" },
+        "caption": { "type": "string" },
+        "backgroundColor": { "type": "integer" },
+        "fontStyle": { "type": "string" },
+        "textAlign": { "type": "string" },
+        "bold": { "type": "boolean" },
+        "italic": { "type": "boolean" },
+        "audience": { "type": "string" },
+        "visibleToUids": { "type": "array" },
+        "allowSharing": { "type": "boolean" },
+        "likedBy": { "type": "array" },
+        "viewedBy": { "type": "array" },
+        "replyCount": { "type": "integer" },
+        "taggedNames": { "type": "array" },
+        "expiresAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "authorId", "authorName", "storyType", "text", "backgroundColor",
+        "fontStyle", "textAlign", "bold", "italic", "audience",
+        "visibleToUids", "allowSharing", "likedBy", "viewedBy",
+        "replyCount", "expiresAtMillis", "createdAt", "updatedAt"
+      ]
+    },
+    "StoryReply": {
+      "title": "StoryReply",
+      "description": "Reply to a KCHAT story",
+      "type": "object",
+      "properties": {
+        "storyAuthorId": { "type": "string" },
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "text": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storyAuthorId", "authorId", "authorName", "text", "createdAt"]
+    },
+    "ChannelItem": {
+      "title": "ChannelItem",
+      "description": "KCHAT broadcast channel",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "creatorId": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "publicChannel": { "type": "boolean" },
+        "followerUids": { "type": "array" },
+        "followerCount": { "type": "integer" },
+        "lastUpdateText": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "name", "description", "creatorId", "creatorName", "publicChannel",
+        "followerUids", "followerCount", "lastUpdateText", "createdAt", "updatedAt"
+      ]
+    },
+    "AiConversation": {
+      "title": "AiConversation",
+      "description": "User's private KCHAT AI conversation metadata",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "title": { "type": "string" },
+        "chatScope": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "chatScope", "createdAt", "updatedAt"]
+    },
+    "AiMessage": {
+      "title": "AiMessage",
+      "description": "Single message turn inside a user's KCHAT AI conversation",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "role": { "type": "string", "enum": ["user", "model"] },
+        "content": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "role", "content", "createdAt"]
+    },
+    "AiMemory": {
+      "title": "AiMemory",
+      "description": "Saved personal memory for KCHAT AI context",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "memory": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "memory", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserAccount" },
+      "description": "Owner-only account profile, PII, and preferences"
+    },
+    "/profiles/{userId}": {
+      "schema": { "$ref": "PublicProfile" },
+      "description": "Public directory profile without PII"
+    },
+    "/users/{userId}/contacts/{contactId}": {
+      "schema": { "$ref": "ContactEntry" },
+      "description": "Owner-only saved contacts and per-chat preferences"
+    },
+    "/chats/{chatId}": {
+      "schema": { "$ref": "PrivateChat" },
+      "description": "1-to-1 private chat rooms scoped to participantUids"
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "PrivateMessage" },
+      "description": "Messages in a 1-to-1 private chat"
+    },
+    "/groups/{groupId}": {
+      "schema": { "$ref": "ChatGroup" },
+      "description": "Group conversations scoped to memberUids"
+    },
+    "/groups/{groupId}/messages/{messageId}": {
+      "schema": { "$ref": "GroupMessage" },
+      "description": "Messages in a group conversation"
+    },
+    "/calls/{callId}": {
+      "schema": { "$ref": "CallRecord" },
+      "description": "Call history and signaling state scoped to participantUids"
+    },
+    "/stories/{storyId}": {
+      "schema": { "$ref": "StoryItem" },
+      "description": "24-hour status stories scoped by visibleToUids"
+    },
+    "/stories/{storyId}/replies/{replyId}": {
+      "schema": { "$ref": "StoryReply" },
+      "description": "Replies on stories"
+    },
+    "/channels/{channelId}": {
+      "schema": { "$ref": "ChannelItem" },
+      "description": "Public broadcast channels"
+    },
+    "/users/{userId}/ai_conversations/{conversationId}": {
+      "schema": { "$ref": "AiConversation" },
+      "description": "Owner-only KCHAT AI conversations"
+    },
+    "/users/{userId}/ai_conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "AiMessage" },
+      "description": "Owner-only KCHAT AI message turns"
+    },
+    "/users/{userId}/ai_memories/{memoryId}": {
+      "schema": { "$ref": "AiMemory" },
+      "description": "Owner-only saved KCHAT AI memories"
+    }
+  }
+}
