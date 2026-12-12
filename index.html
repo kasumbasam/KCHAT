@@ -9439,6 +9439,85 @@ if (document.readyState === "loading") {
     },{once:true});
 })();
 
+/* KCHAT_ANDROID_INSTALL_PROMPT_V1
+   The existing KCHAT website is the one app. This adds a small Android
+   installation entry point; it does not create a second app or data store. */
+(function(){
+    const standalone = window.matchMedia("(display-mode: standalone)").matches
+        || window.matchMedia("(display-mode: fullscreen)").matches
+        || navigator.standalone === true;
+    if (!/Android/i.test(navigator.userAgent) || standalone) return;
+
+    let installPrompt = null;
+    let banner = null;
+
+    function removeBanner(){
+        if (banner && banner.parentNode) banner.parentNode.removeChild(banner);
+        banner = null;
+    }
+
+    function showBanner(){
+        if (banner || !document.body) return;
+        banner = document.createElement("aside");
+        banner.setAttribute("role","region");
+        banner.setAttribute("aria-label","Install KCHAT");
+        banner.style.cssText = [
+            "position:fixed","z-index:100500","left:12px","right:12px",
+            "bottom:max(12px,env(safe-area-inset-bottom))","margin:0 auto",
+            "max-width:440px","display:flex","align-items:center","gap:10px",
+            "padding:11px 12px","border:1px solid #00e5ff66",
+            "border-radius:16px","background:#0b1220","color:#fff",
+            "box-shadow:0 8px 30px #0009","font:14px/1.35 system-ui,sans-serif"
+        ].join(";");
+        const copy = document.createElement("div");
+        copy.style.cssText = "flex:1;min-width:0";
+        const heading = document.createElement("strong");
+        heading.textContent = "Install KCHAT";
+        heading.style.cssText = "display:block;font-size:14px;color:#00e5ff";
+        const detail = document.createElement("span");
+        detail.textContent = "Add KCHAT to your home screen and open it like an app.";
+        detail.style.cssText = "display:block;font-size:12px;color:#d6e3ef;margin-top:2px";
+        copy.append(heading,detail);
+
+        const install = document.createElement("button");
+        install.type = "button";
+        install.textContent = "Install";
+        install.style.cssText = "border:0;border-radius:10px;padding:9px 13px;background:#00cfea;color:#001018;font-weight:700;font-size:13px";
+        install.addEventListener("click",async()=>{
+            if (!installPrompt) {
+                window.alert("To install KCHAT in Chrome: tap the ⋮ menu, choose 'Install app' or 'Add to Home screen', then confirm.");
+                return;
+            }
+            installPrompt.prompt();
+            const choice = await installPrompt.userChoice.catch(()=>null);
+            installPrompt = null;
+            if (choice && choice.outcome === "accepted") removeBanner();
+        });
+
+        const close = document.createElement("button");
+        close.type = "button";
+        close.textContent = "×";
+        close.setAttribute("aria-label","Dismiss install message");
+        close.style.cssText = "border:0;background:transparent;color:#aab8c8;font-size:22px;line-height:1;padding:2px 5px";
+        close.addEventListener("click",removeBanner);
+        banner.append(copy,install,close);
+        document.body.appendChild(banner);
+    }
+
+    window.addEventListener("beforeinstallprompt",event=>{
+        event.preventDefault();
+        installPrompt = event;
+        showBanner();
+    });
+    window.addEventListener("appinstalled",removeBanner);
+
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded",showBanner,{once:true});
+    } else {
+        showBanner();
+    }
+})();
+
 
 /* KCHAT AI: text-only assistant with private conversation history and memory. */
 (function(){
