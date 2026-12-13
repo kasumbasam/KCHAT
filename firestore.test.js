@@ -312,3 +312,100 @@ test("Groups, Calls, Stories, Channels, and AI subcollections enforce zero-trust
   );
   await assertFails(bob.collection("users").doc(ALICE_UID).collection("ai_memories").get());
 });
+
+test("Phone index enforces get-only lookup, valid SHA-256 keys, and owner-only writes", async () => {
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const validHash = "a".repeat(64);
+  const ts = nowPast();
+
+  // Owner can register phone hash
+  await assertSucceeds(
+    alice.collection("phone_index").doc(validHash).set({
+      ownerId: ALICE_UID,
+      userId: ALICE_UID,
+      username: "Alice",
+      about: "Available",
+      updatedAt: ts,
+    })
+  );
+
+  // Signed-in peer can get single hash doc, but list is blocked to prevent scraping
+  await assertSucceeds(bob.collection("phone_index").doc(validHash).get());
+  await assertFails(bob.collection("phone_index").get());
+  await assertFails(unauth.collection("phone_index").doc(validHash).get());
+
+  // Spoofed ownerId or invalid hash format rejected
+  await assertFails(
+    bob.collection("phone_index").doc("b".repeat(64)).set({
+      ownerId: ALICE_UID,
+      userId: ALICE_UID,
+      username: "Spoof",
+      about: "",
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    alice.collection("phone_index").doc("not_a_sha256").set({
+      ownerId: ALICE_UID,
+      userId: ALICE_UID,
+      username: "Alice",
+      about: "",
+      updatedAt: ts,
+    })
+  );
+  // Peer cannot overwrite or delete Alice's entry
+  await assertFails(bob.collection("phone_index").doc(validHash).delete());
+  await assertSucceeds(alice.collection("phone_index").doc(validHash).delete());
+});
+
+test("UserAccount sans font and ChatGroup description are accepted", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const ts = nowPast();
+
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      username: "Alice",
+      about: "Available",
+      theme: "dark",
+      font: "sans",
+      dndMode: false,
+      storyExpiryHours: 24,
+      privacyLastSeen: "everyone",
+      privacyOnline: "everyone",
+      privacyPhoto: "everyone",
+      privacyAbout: "everyone",
+      readReceipts: true,
+      deliveryReceipts: true,
+      antiRevoke: false,
+      defaultDisappearingSeconds: 0,
+      customLists: [],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    alice.collection("groups").doc("grp_desc").set({
+      name: "Family Group",
+      description: "Family first",
+      creatorId: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      memberNames: ["Alice", "Bob"],
+      lastMessageText: "",
+      lastMessageSenderName: "",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    alice.collection("groups").doc("grp_desc").update({
+      description: "Updated family description",
+      updatedAt: nowPast(),
+    })
+  );
+});
+

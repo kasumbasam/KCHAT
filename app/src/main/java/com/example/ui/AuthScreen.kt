@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Sms
@@ -42,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -61,22 +63,28 @@ fun WelcomeOnboardingScreen(
     onContinueToSignIn: () -> Unit
 ) {
     val palette = LocalKchatPalette.current
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(palette.bg)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(20.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Card(
+    KchatTechAmbientBackground {
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 460.dp)
-                .border(1.dp, palette.accent.copy(alpha = 0.45f), RoundedCornerShape(22.dp)),
-            shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = palette.panel)
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(20.dp),
+            contentAlignment = Alignment.Center
         ) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 460.dp)
+                    .border(
+                        1.dp,
+                        Brush.linearGradient(
+                            colors = listOf(palette.accent.copy(alpha = 0.55f), palette.primaryBlue.copy(alpha = 0.35f))
+                        ),
+                        RoundedCornerShape(24.dp)
+                    ),
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = palette.panel.copy(alpha = 0.84f))
+            ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -84,26 +92,41 @@ fun WelcomeOnboardingScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    KchatLogoMark(size = 36.dp)
+                    Text(
+                        text = stringResource(id = R.string.app_name),
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            letterSpacing = 2.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        ),
+                        color = palette.text
+                    )
+                }
+
                 Image(
                     painter = painterResource(id = R.drawable.img_kchat_hero),
                     contentDescription = "Welcome to KCHAT",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(160.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .height(155.dp)
+                        .clip(RoundedCornerShape(16.dp))
                 )
 
                 Text(
-                    text = "Welcome to KCHAT",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = palette.accent,
-                    fontWeight = FontWeight.ExtraBold,
+                    text = "Fast, private & intelligent messaging",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.text,
+                    fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center
                 )
 
                 Text(
-                    text = "Private chats, 5,000-member groups with live voice rooms, stories, built-in browser & KCHAT AI.",
+                    text = "Connect instantly with your phone contacts, 5,000-member groups, HD calls, Stories, and KCHAT AI.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.muted,
                     textAlign = TextAlign.Center
@@ -113,17 +136,18 @@ fun WelcomeOnboardingScreen(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    WelcomeFeatureRow(Icons.Default.Sms, "Chats, Folders & AI Auto-Reply Bot")
-                    WelcomeFeatureRow(Icons.Default.VoiceChat, "Group Voice Chat & Fun Voice Effects")
-                    WelcomeFeatureRow(Icons.Default.Security, "App Lock, Privacy Rules & Offline Alerts")
+                    WelcomeFeatureRow(Icons.Default.Sms, "Real-time cloud chats, folders & voice notes")
+                    WelcomeFeatureRow(Icons.Default.Contacts, "Auto-detect phone contacts using KCHAT securely")
+                    WelcomeFeatureRow(Icons.Default.VoiceChat, "KCHAT AI Assistant, Image Gen & Group Voice")
+                    WelcomeFeatureRow(Icons.Default.Security, "App Lock PIN, Screen Security & Cloud Sync")
                 }
 
                 Button(
                     onClick = onContinueToSignIn,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.accent,
-                        contentColor = Color(0xFF001419)
+                        containerColor = palette.primaryBlue,
+                        contentColor = Color.White
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -132,6 +156,7 @@ fun WelcomeOnboardingScreen(
                 ) {
                     Text("Get Started", fontWeight = FontWeight.Bold)
                 }
+            }
             }
         }
     }
@@ -143,7 +168,7 @@ private fun WelcomeFeatureRow(icon: ImageVector, label: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(palette.panel2)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -161,29 +186,51 @@ fun AuthScreen(
     val palette = LocalKchatPalette.current
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(palette.bg)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(20.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Card(
+    KchatTechAmbientBackground {
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 440.dp)
-                .border(1.dp, palette.border, RoundedCornerShape(20.dp)),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = palette.panel)
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(20.dp),
+            contentAlignment = Alignment.Center
         ) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 440.dp)
+                    .border(
+                        1.dp,
+                        Brush.linearGradient(
+                            colors = listOf(palette.accent.copy(alpha = 0.55f), palette.primaryBlue.copy(alpha = 0.35f))
+                        ),
+                        RoundedCornerShape(24.dp)
+                    ),
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = palette.panel.copy(alpha = 0.84f))
+            ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    KchatLogoMark(size = 40.dp)
+                    Text(
+                        text = stringResource(id = R.string.app_name),
+                        style = MaterialTheme.typography.displaySmall.copy(
+                            letterSpacing = 3.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        ),
+                        color = palette.text,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
                 Image(
                     painter = painterResource(id = R.drawable.img_kchat_hero),
                     contentDescription = "KCHAT Hero Banner",
@@ -191,27 +238,15 @@ fun AuthScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(150.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(16.dp))
                 )
 
                 Text(
-                    text = stringResource(id = R.string.app_name),
-                    style = MaterialTheme.typography.displaySmall.copy(
-                        letterSpacing = 4.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    ),
-                    color = palette.accent,
-                    textAlign = TextAlign.Center
-                )
-
-                Text(
-                    text = "Sign in once to stay connected across sessions.",
-                    style = MaterialTheme.typography.bodyLarge,
+                    text = "Sign in with Google for instant cloud messaging, contact discovery, and KCHAT AI.",
+                    style = MaterialTheme.typography.bodyMedium,
                     color = palette.muted,
                     textAlign = TextAlign.Center
                 )
-
-                Spacer(modifier = Modifier.height(6.dp))
 
                 if (!errorMessage.isNullOrBlank()) {
                     Text(
@@ -232,12 +267,19 @@ fun AuthScreen(
                     }
                 )
 
-                Text(
-                    text = "Private chats, 24h stories, voice notes & KCHAT AI built right in.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.muted,
-                    textAlign = TextAlign.Center
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Default.Security, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = "Protected by Firebase Authentication & App Check",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.muted,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
             }
         }
     }
@@ -252,17 +294,25 @@ fun AppLockScreen(
     var entered by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(palette.bg)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Icon(Icons.Default.Lock, contentDescription = "KCHAT Locked", tint = palette.accent, modifier = Modifier.size(56.dp))
-        Spacer(modifier = Modifier.height(12.dp))
+    KchatTechAmbientBackground {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+        Box(
+            modifier = Modifier
+                .size(72.dp)
+                .clip(CircleShape)
+                .background(palette.primaryBlue.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Default.Lock, contentDescription = "KCHAT Locked", tint = palette.accent, modifier = Modifier.size(36.dp))
+        }
+        Spacer(modifier = Modifier.height(14.dp))
         Text("KCHAT App Lock", style = MaterialTheme.typography.headlineMedium, color = palette.text, fontWeight = FontWeight.Bold)
         Text("Enter your 4-digit PIN to unlock", style = MaterialTheme.typography.bodyMedium, color = palette.muted)
         Spacer(modifier = Modifier.height(18.dp))
@@ -272,9 +322,9 @@ fun AppLockScreen(
                 val filled = idx < entered.length
                 Box(
                     modifier = Modifier
-                        .size(20.dp)
+                        .size(18.dp)
                         .clip(CircleShape)
-                        .background(if (filled) palette.accent else palette.panel2)
+                        .background(if (filled) palette.primaryBlue else palette.panel2)
                         .border(1.5.dp, if (filled) palette.accent else palette.border, CircleShape)
                 )
             }
@@ -337,6 +387,7 @@ fun AppLockScreen(
                     }
                 }
             }
+        }
         }
     }
 }

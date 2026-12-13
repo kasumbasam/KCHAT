@@ -5,150 +5,166 @@ import android.util.Log
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.GenerativeBackend
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.ImagePart
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ResponseModality
+import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.asImageOrNull
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 
-class KchatAiService {
-
-    companion object {
-        private const val TAG = "KchatAiService"
-        private const val PRIMARY_MODEL = "gemini-4-hydrogen"
-        private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-        private const val IMAGE_MODEL = "gemini-nano-banana-2.1"
-    }
-
-    private fun buildSystemPrompt(memories: List<String>, chatScopeLabel: String?): String {
-        val memBlock = if (memories.isNotEmpty()) {
-            "\nSaved user preferences & memories:\n" + memories.joinToString("\n") { "- $it" }
-        } else ""
-        val scopeNote = if (!chatScopeLabel.isNullOrBlank()) {
-            "\nCurrent context: Private @KCHAT AI helper inside chat '$chatScopeLabel'. Keep replies concise, helpful, and directly usable."
-        } else {
-            "\nYou are KCHAT AI, a fast, thoughtful assistant built into the KCHAT messaging app. Be clear, warm, and concise."
-        }
-        return "You are KCHAT AI.$scopeNote$memBlock"
-    }
-
-    private fun primaryModel(systemPrompt: String): GenerativeModel =
-        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = PRIMARY_MODEL,
-            systemInstruction = content { text(systemPrompt) },
-            generationConfig = generationConfig {
-                temperature = 0.7f
-                maxOutputTokens = 2048
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = ThinkingLevel.LOW
-                }
-            }
-        )
-
-    private fun fallbackModel(systemPrompt: String): GenerativeModel =
-        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = FALLBACK_MODEL,
-            systemInstruction = content { text(systemPrompt) },
-            generationConfig = generationConfig {
-                temperature = 0.7f
-                maxOutputTokens = 2048
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = ThinkingLevel.MINIMAL
-                }
-            }
-        )
-
-    private val wallpaperModel: GenerativeModel by lazy {
-        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = IMAGE_MODEL,
-            generationConfig = generationConfig {
-                responseModalities = listOf(ResponseModality.IMAGE)
-            }
-        )
-    }
-
-    private suspend fun <T> runWithFallback(
-        primaryBlock: suspend () -> T,
-        fallbackBlock: suspend () -> T
-    ): T {
-        return try {
-            withTimeout(25_000L) { primaryBlock() }
-        } catch (e: TimeoutCancellationException) {
-            Log.w(TAG, "Primary model timed out, switching to fallback", e)
-            withTimeout(35_000L) { fallbackBlock() }
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            val msg = e.message.orEmpty()
-            val retryable = msg.contains("429") || msg.contains("503") || msg.contains("504") ||
-                msg.contains("UNAVAILABLE", ignoreCase = true) ||
-                msg.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
-                msg.contains("quota", ignoreCase = true) ||
-                msg.contains("overloaded", ignoreCase = true)
-            if (retryable) {
-                Log.w(TAG, "Primary model failed with retryable error ($msg), switching to fallback", e)
-                withTimeout(35_000L) { fallbackBlock() }
-            } else {
-                throw e
-            }
-        }
-    }
-
+interface AiRepository {
     suspend fun streamAssistantReply(
         prompt: String,
         historyPairs: List<Pair<String, String>>,
         memories: List<String>,
         chatScopeLabel: String? = null,
         onChunk: (String) -> Unit
-    ): String {
-        val sys = buildSystemPrompt(memories, chatScopeLabel)
-        val inputHistory = historyPairs.takeLast(12).map { (role, text) ->
-            content(role = if (role == "model") "model" else "user") {
-                text(text)
-            }
-        }
+    ): String
 
-        suspend fun executeStream(model: GenerativeModel): String {
-            val chat = model.startChat(history = inputHistory)
-            val sb = StringBuilder()
-            chat.sendMessageStream(prompt).collect { chunk ->
-                val part = chunk.text
-                if (!part.isNullOrEmpty()) {
-                    sb.append(part)
-                    onChunk(sb.toString())
-                }
-            }
-            val finalStr = sb.toString().trim()
-            if (finalStr.isEmpty()) {
-                val single = chat.sendMessage(prompt).text.orEmpty().trim()
-                if (single.isNotEmpty()) {
-                    onChunk(single)
-                    return single
-                }
-                throw IllegalStateException("Empty response from KCHAT AI.")
-            }
-            return finalStr
-        }
+    suspend fun generateImage(prompt: String): Bitmap
 
-        return runWithFallback(
-            primaryBlock = { executeStream(primaryModel(sys)) },
-            fallbackBlock = { executeStream(fallbackModel(sys)) }
+    suspend fun generateWallpaper(prompt: String): Bitmap = generateImage(prompt)
+}
+
+class FirebaseAiRepository : AiRepository {
+
+    companion object {
+        private const val TAG = "KchatFirebaseAI"
+        private const val PRIMARY_TIMEOUT_MS = 25_000L
+        private const val FALLBACK_TIMEOUT_MS = 35_000L
+        private const val IMAGE_TIMEOUT_MS = 60_000L
+        private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+        private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+        private val TRANSIENT_PHRASES = listOf(
+            "unavailable",
+            "overloaded",
+            "high demand",
+            "resource exhausted",
+            "resource_exhausted",
+            "quota",
+            "rate limit",
+            "too many requests",
+            "deadline exceeded"
         )
     }
 
-    suspend fun generateWallpaper(prompt: String): Bitmap {
-        val cleanPrompt = prompt.trim().ifBlank { "Deep obsidian and cyan aurora abstract art" }
-        val fullPrompt = "Seamless dark-friendly mobile chat wallpaper background, atmospheric, clean composition, no text or watermarks: $cleanPrompt"
-        val response = withTimeout(60_000L) {
-            wallpaperModel.generateContent(fullPrompt)
+    private fun buildTextModel(modelName: String, level: ThinkingLevel, systemPrompt: Content): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = modelName,
+            systemInstruction = systemPrompt,
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            }
+        )
+
+    private val imageModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-nano-banana-2.1",
+            generationConfig = generationConfig {
+                responseModalities = listOf(ResponseModality.IMAGE)
+            }
+        )
+    }
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) return true
+        if (e is ServerException) {
+            val msg = e.message.orEmpty().lowercase()
+            if ("app check" in msg || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg) ||
+                TRANSIENT_PHRASES.any { it in msg }
         }
-        val bitmap = response.candidates.firstOrNull()
-            ?.content?.parts?.firstNotNullOfOrNull { it.asImageOrNull() }
-            ?: throw IllegalStateException("No wallpaper image returned by AI.")
-        return bitmap
+        return false
+    }
+
+    override suspend fun streamAssistantReply(
+        prompt: String,
+        historyPairs: List<Pair<String, String>>,
+        memories: List<String>,
+        chatScopeLabel: String?,
+        onChunk: (String) -> Unit
+    ): String {
+        val systemText = buildString {
+            append("You are KCHAT AI, a helpful, concise, friendly messaging assistant built inside KCHAT.")
+            if (!chatScopeLabel.isNullOrBlank()) {
+                append(" Context: assisting privately inside chat \"$chatScopeLabel\".")
+            }
+            if (memories.isNotEmpty()) {
+                append(" User preferences & memories: ")
+                append(memories.joinToString("; ") { it.take(200) })
+                append(".")
+            }
+        }
+        val systemInstruction = content { text(systemText) }
+        val primaryModel = buildTextModel("gemini-4-hydrogen", ThinkingLevel.LOW, systemInstruction)
+        val fallbackModel = buildTextModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, systemInstruction)
+
+        val history = historyPairs.takeLast(12).map { (role, text) ->
+            val cleanRole = if (role == "model") "model" else "user"
+            content(cleanRole) { text(text) }
+        }
+
+        suspend fun runStream(model: GenerativeModel): String {
+            val chat = model.startChat(history = history)
+            val buffer = StringBuilder()
+            chat.sendMessageStream(prompt).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                    onChunk(buffer.toString())
+                }
+            }
+            return buffer.toString().ifBlank { "I didn't receive a response. Please try again." }
+        }
+
+        return try {
+            withTimeout(PRIMARY_TIMEOUT_MS) { runStream(primaryModel) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back to gemini-3.5-flash-lite", e)
+            withTimeout(FALLBACK_TIMEOUT_MS) { runStream(fallbackModel) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) {
+                Log.e(TAG, "Firebase AI non-transient error", e)
+                throw e
+            }
+            Log.w(TAG, "Primary model transient failure; falling back to gemini-3.5-flash-lite", e)
+            withTimeout(FALLBACK_TIMEOUT_MS) { runStream(fallbackModel) }
+        }
+    }
+
+    override suspend fun generateImage(prompt: String): Bitmap {
+        val cleanPrompt = prompt.trim().ifBlank {
+            "Deep midnight blue bioluminescent waves with soft electric cyan light trails"
+        }
+        return try {
+            val response = withTimeout(IMAGE_TIMEOUT_MS) {
+                imageModel.generateContent(cleanPrompt)
+            }
+            val bitmap = response.candidates.firstOrNull()
+                ?.content?.parts?.filterIsInstance<ImagePart>()
+                ?.firstOrNull()?.image
+            bitmap ?: error("Model returned no image output. Please try a different prompt.")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Image generation failed", e)
+            throw e
+        }
     }
 }

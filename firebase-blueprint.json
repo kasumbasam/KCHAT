@@ -10,7 +10,7 @@
         "about": { "type": "string" },
         "phoneNumber": { "type": "string" },
         "theme": { "type": "string", "enum": ["dark", "light"] },
-        "font": { "type": "string", "enum": ["caveat", "kalam", "patrick", "lora", "playfair", "pacifico"] },
+        "font": { "type": "string", "enum": ["sans", "caveat", "kalam", "patrick", "lora", "playfair", "pacifico"] },
         "dndMode": { "type": "boolean" },
         "storyExpiryHours": { "type": "integer" },
         "privacyLastSeen": { "type": "string" },
@@ -167,6 +167,7 @@
       "type": "object",
       "properties": {
         "name": { "type": "string" },
+        "description": { "type": "string" },
         "creatorId": { "type": "string" },
         "memberUids": { "type": "array" },
         "memberNames": { "type": "array" },
@@ -339,6 +340,20 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "memory", "createdAt"]
+    },
+    "PhoneIndexEntry": {
+      "title": "PhoneIndexEntry",
+      "description": "SHA-256 phone lookup entry mapping hashed phone variants to KCHAT public user accounts",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "about": { "type": "string" },
+        "photoData": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "userId", "username", "about", "updatedAt"]
     }
   },
   "firestore": {
@@ -397,6 +412,10 @@
     "/users/{userId}/ai_memories/{memoryId}": {
       "schema": { "$ref": "AiMemory" },
       "description": "Owner-only saved KCHAT AI memories"
+    },
+    "/phone_index/{phoneHash}": {
+      "schema": { "$ref": "PhoneIndexEntry" },
+      "description": "Zero-PII SHA-256 phone lookup records allowing get-only resolution"
     }
   }
 }

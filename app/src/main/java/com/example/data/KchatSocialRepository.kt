@@ -1,37 +1,49 @@
 package com.example.data
 
 import android.content.Context
+import android.util.Log
 import com.example.R
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import java.util.UUID
 
 class KchatSocialRepository(context: Context) {
 
-    private val db: FirebaseFirestore = FirebaseFirestore.getInstance(
-        context.getString(R.string.firestore_database_id)
-    )
+    private val appContext = context.applicationContext
+    private val db: FirebaseFirestore by lazy {
+        KchatFirestoreProvider.getDatabase(appContext)
+    }
+
+    companion object {
+        private const val TAG = "KchatSocialRepository"
+    }
+
+    private fun handleError(e: Exception, path: String, op: OperationType) {
+        if (e is CancellationException) throw e
+        if (e is FirebaseFirestoreException) {
+            handleFirestoreError(e, op, path)
+        } else {
+            Log.e(TAG, "Operation $op failed at $path: ${e.message}", e)
+        }
+    }
 
     // --- Calls ---
-    fun observeCalls(uid: String): Flow<List<CallRecord>> = callbackFlow {
-        val reg = db.collection("calls")
+    fun observeCalls(uid: String): Flow<List<CallRecord>> =
+        db.collection("calls")
             .whereArrayContains("participantUids", uid)
-            .addSnapshotListener { snap, error ->
-                if (error != null) {
-                    handleFirestoreError(error, OperationType.LIST, "calls")
-                    close(error)
-                    return@addSnapshotListener
-                }
-                val list = snap?.documents?.mapNotNull { it.toObject(CallRecord::class.java) }
-                    ?.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L } ?: emptyList()
-                trySend(list)
+            .snapshots()
+            .map { qs ->
+                qs.documents.mapNotNull { doc ->
+                    doc.toObject(CallRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
             }
-        awaitClose { reg.remove() }
-    }
 
     suspend fun startCall(
         callerUid: String,
@@ -40,35 +52,38 @@ class KchatSocialRepository(context: Context) {
         calleeName: String,
         callType: String
     ): Result<CallRecord> = runCatching {
-        val docRef = db.collection("calls").document()
+        val id = UUID.randomUUID().toString()
         val participants = listOf(callerUid, calleeUid).sorted()
+        val cleanCaller = callerName.take(40).ifBlank { "Caller" }
+        val cleanCallee = calleeName.take(40).ifBlank { "Contact" }
+        val cleanType = if (callType == "video") "video" else "audio"
+
         val payload = mapOf(
             "callerId" to callerUid,
-            "callerName" to callerName.take(40).ifBlank { "Caller" },
+            "callerName" to cleanCaller,
             "calleeId" to calleeUid,
-            "calleeName" to calleeName.take(40).ifBlank { "Contact" },
+            "calleeName" to cleanCallee,
             "participantUids" to participants,
-            "callType" to if (callType == "video") "video" else "audio",
+            "callType" to cleanType,
             "status" to "ringing",
             "durationSeconds" to 0L,
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
-        docRef.set(payload).await()
+        db.collection("calls").document(id).set(payload).await()
         CallRecord(
-            id = docRef.id,
+            id = id,
             callerId = callerUid,
-            callerName = callerName,
+            callerName = cleanCaller,
             calleeId = calleeUid,
-            calleeName = calleeName,
+            calleeName = cleanCallee,
             participantUids = participants,
-            callType = callType,
+            callType = cleanType,
             status = "ringing",
             durationSeconds = 0L
         )
     }.onFailure { e ->
-        if (e is CancellationException) throw e
-        handleFirestoreError(e, OperationType.CREATE, "calls")
+        if (e is Exception) handleError(e, "calls", OperationType.CREATE)
     }
 
     suspend fun updateCallStatus(callId: String, status: String, durationSeconds: Long): Result<Unit> = runCatching {
@@ -81,28 +96,21 @@ class KchatSocialRepository(context: Context) {
         ).await()
         Unit
     }.onFailure { e ->
-        if (e is CancellationException) throw e
-        handleFirestoreError(e, OperationType.UPDATE, "calls/$callId")
+        if (e is Exception) handleError(e, "calls/$callId", OperationType.UPDATE)
     }
 
     // --- Stories & Replies ---
-    fun observeStories(uid: String): Flow<List<StoryItem>> = callbackFlow {
-        val reg = db.collection("stories")
+    fun observeStories(uid: String): Flow<List<StoryItem>> =
+        db.collection("stories")
             .whereArrayContains("visibleToUids", uid)
-            .addSnapshotListener { snap, error ->
-                if (error != null) {
-                    handleFirestoreError(error, OperationType.LIST, "stories")
-                    close(error)
-                    return@addSnapshotListener
-                }
+            .snapshots()
+            .map { qs ->
                 val now = System.currentTimeMillis()
-                val list = snap?.documents?.mapNotNull { it.toObject(StoryItem::class.java) }
-                    ?.filter { it.expiresAtMillis > now }
-                    ?.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L } ?: emptyList()
-                trySend(list)
+                qs.documents.mapNotNull { doc ->
+                    doc.toObject(StoryItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.filter { it.expiresAtMillis > now }
+                    .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
             }
-        awaitClose { reg.remove() }
-    }
 
     suspend fun createStory(
         authorUid: String,
@@ -123,16 +131,17 @@ class KchatSocialRepository(context: Context) {
         taggedNames: List<String>?,
         expiryHours: Long
     ): Result<String> = runCatching {
-        val docRef = db.collection("stories").document()
+        val id = UUID.randomUUID().toString()
         val finalVisible = (listOf(authorUid) + visibleToUids).distinct().take(100)
         val expiresAt = System.currentTimeMillis() + expiryHours.coerceIn(1L, 168L) * 3600_000L
-        val payload = mapOf(
+
+        val payload = mapOf<String, Any?>(
             "authorId" to authorUid,
             "authorName" to authorName.take(40).ifBlank { "User" },
-            "authorPhotoData" to authorPhotoData?.take(350000),
+            "authorPhotoData" to authorPhotoData?.take(350_000),
             "storyType" to storyType,
             "text" to text.take(700),
-            "mediaData" to mediaData?.take(450000),
+            "mediaData" to mediaData?.take(450_000),
             "caption" to caption?.take(300),
             "backgroundColor" to backgroundColor,
             "fontStyle" to fontStyle.take(20),
@@ -150,11 +159,11 @@ class KchatSocialRepository(context: Context) {
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         ).filterValues { it != null }
-        docRef.set(payload).await()
-        docRef.id
+
+        db.collection("stories").document(id).set(payload).await()
+        id
     }.onFailure { e ->
-        if (e is CancellationException) throw e
-        handleFirestoreError(e, OperationType.CREATE, "stories")
+        if (e is Exception) handleError(e, "stories", OperationType.CREATE)
     }
 
     suspend fun markStoryViewed(storyId: String, uid: String): Result<Unit> = runCatching {
@@ -166,45 +175,35 @@ class KchatSocialRepository(context: Context) {
         ).await()
         Unit
     }.onFailure { e ->
-        if (e is CancellationException) throw e
-        handleFirestoreError(e, OperationType.UPDATE, "stories/$storyId")
+        if (e is Exception) handleError(e, "stories/$storyId", OperationType.UPDATE)
     }
 
     suspend fun toggleStoryLike(story: StoryItem, uid: String): Result<Unit> = runCatching {
-        val op = if (story.likedBy.contains(uid)) {
-            FieldValue.arrayRemove(uid)
-        } else {
-            FieldValue.arrayUnion(uid)
-        }
+        val nextLikes = if (story.likedBy.contains(uid)) story.likedBy - uid else (story.likedBy + uid).distinct()
         db.collection("stories").document(story.id).update(
-            mapOf("likedBy" to op, "updatedAt" to FieldValue.serverTimestamp())
+            mapOf(
+                "likedBy" to nextLikes.take(100),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
         ).await()
         Unit
     }.onFailure { e ->
-        if (e is CancellationException) throw e
-        handleFirestoreError(e, OperationType.UPDATE, "stories/${story.id}")
+        if (e is Exception) handleError(e, "stories/${story.id}", OperationType.UPDATE)
     }
 
-    fun observeStoryReplies(storyId: String, storyAuthorId: String, currentUid: String): Flow<List<StoryReply>> =
-        callbackFlow {
-            val baseRef = db.collection("stories").document(storyId).collection("replies")
-            val query = if (currentUid == storyAuthorId) {
-                baseRef.whereEqualTo("storyAuthorId", currentUid)
-            } else {
-                baseRef.whereEqualTo("authorId", currentUid)
-            }
-            val reg = query.addSnapshotListener { snap, error ->
-                if (error != null) {
-                    handleFirestoreError(error, OperationType.LIST, "stories/$storyId/replies")
-                    close(error)
-                    return@addSnapshotListener
-                }
-                val list = snap?.documents?.mapNotNull { it.toObject(StoryReply::class.java) }
-                    ?.sortedBy { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE } ?: emptyList()
-                trySend(list)
-            }
-            awaitClose { reg.remove() }
+    fun observeStoryReplies(storyId: String, storyAuthorId: String, currentUid: String): Flow<List<StoryReply>> {
+        val base = db.collection("stories").document(storyId).collection("replies")
+        val query = if (currentUid == storyAuthorId) {
+            base.whereEqualTo("storyAuthorId", currentUid)
+        } else {
+            base.whereEqualTo("authorId", currentUid)
         }
+        return query.snapshots().map { qs ->
+            qs.documents.mapNotNull { doc ->
+                doc.toObject(StoryReply::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }.sortedBy { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
+        }
+    }
 
     suspend fun sendStoryReply(
         story: StoryItem,
@@ -214,16 +213,16 @@ class KchatSocialRepository(context: Context) {
     ): Result<Unit> = runCatching {
         val cleanText = text.trim().take(1000)
         require(cleanText.isNotEmpty()) { "Reply cannot be empty" }
+        val replyId = UUID.randomUUID().toString()
         val storyRef = db.collection("stories").document(story.id)
-        storyRef.collection("replies").document().set(
-            mapOf(
-                "storyAuthorId" to story.authorId,
-                "authorId" to authorUid,
-                "authorName" to authorName.take(40).ifBlank { "User" },
-                "text" to cleanText,
-                "createdAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
+        val payload = mapOf(
+            "storyAuthorId" to story.authorId,
+            "authorId" to authorUid,
+            "authorName" to authorName.take(40).ifBlank { "User" },
+            "text" to cleanText,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        storyRef.collection("replies").document(replyId).set(payload).await()
         storyRef.update(
             mapOf(
                 "replyCount" to FieldValue.increment(1L),
@@ -232,34 +231,26 @@ class KchatSocialRepository(context: Context) {
         ).await()
         Unit
     }.onFailure { e ->
-        if (e is CancellationException) throw e
-        handleFirestoreError(e, OperationType.CREATE, "stories/${story.id}/replies")
+        if (e is Exception) handleError(e, "stories/${story.id}/replies", OperationType.CREATE)
     }
 
     suspend fun deleteStory(storyId: String): Result<Unit> = runCatching {
         db.collection("stories").document(storyId).delete().await()
         Unit
     }.onFailure { e ->
-        if (e is CancellationException) throw e
-        handleFirestoreError(e, OperationType.DELETE, "stories/$storyId")
+        if (e is Exception) handleError(e, "stories/$storyId", OperationType.DELETE)
     }
 
     // --- Broadcast Channels ---
-    fun observeChannels(): Flow<List<ChannelItem>> = callbackFlow {
-        val reg = db.collection("channels")
+    fun observeChannels(): Flow<List<ChannelItem>> =
+        db.collection("channels")
             .whereEqualTo("publicChannel", true)
-            .addSnapshotListener { snap, error ->
-                if (error != null) {
-                    handleFirestoreError(error, OperationType.LIST, "channels")
-                    close(error)
-                    return@addSnapshotListener
-                }
-                val list = snap?.documents?.mapNotNull { it.toObject(ChannelItem::class.java) }
-                    ?.sortedByDescending { it.followerCount } ?: emptyList()
-                trySend(list)
+            .snapshots()
+            .map { qs ->
+                qs.documents.mapNotNull { doc ->
+                    doc.toObject(ChannelItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedByDescending { it.followerCount }
             }
-        awaitClose { reg.remove() }
-    }
 
     suspend fun createChannel(
         creatorUid: String,
@@ -269,42 +260,39 @@ class KchatSocialRepository(context: Context) {
     ): Result<String> = runCatching {
         val cleanName = name.trim().take(60)
         require(cleanName.length >= 2) { "Channel name must be at least 2 characters" }
-        val docRef = db.collection("channels").document()
-        docRef.set(
-            mapOf(
-                "name" to cleanName,
-                "description" to description.trim().take(300),
-                "creatorId" to creatorUid,
-                "creatorName" to creatorName.take(40).ifBlank { "Creator" },
-                "publicChannel" to true,
-                "followerUids" to listOf(creatorUid),
-                "followerCount" to 1L,
-                "lastUpdateText" to "Channel launched by ${creatorName.take(30)}",
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
-        docRef.id
+        val id = UUID.randomUUID().toString()
+        val payload = mapOf(
+            "name" to cleanName,
+            "description" to description.trim().take(300),
+            "creatorId" to creatorUid,
+            "creatorName" to creatorName.take(40).ifBlank { "Creator" },
+            "publicChannel" to true,
+            "followerUids" to listOf(creatorUid),
+            "followerCount" to 1L,
+            "lastUpdateText" to "Channel launched by ${creatorName.take(30)}",
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        db.collection("channels").document(id).set(payload).await()
+        id
     }.onFailure { e ->
-        if (e is CancellationException) throw e
-        handleFirestoreError(e, OperationType.CREATE, "channels")
+        if (e is Exception) handleError(e, "channels", OperationType.CREATE)
     }
 
     suspend fun toggleFollowChannel(channel: ChannelItem, uid: String): Result<Unit> = runCatching {
         val isFollowing = channel.followerUids.contains(uid)
         val nextCount = if (isFollowing) (channel.followerCount - 1L).coerceAtLeast(0L) else channel.followerCount + 1L
-        val op = if (isFollowing) FieldValue.arrayRemove(uid) else FieldValue.arrayUnion(uid)
+        val nextUids = if (isFollowing) channel.followerUids - uid else (channel.followerUids + uid).distinct().take(200)
         db.collection("channels").document(channel.id).update(
             mapOf(
-                "followerUids" to op,
+                "followerUids" to nextUids,
                 "followerCount" to nextCount,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
         ).await()
         Unit
     }.onFailure { e ->
-        if (e is CancellationException) throw e
-        handleFirestoreError(e, OperationType.UPDATE, "channels/${channel.id}")
+        if (e is Exception) handleError(e, "channels/${channel.id}", OperationType.UPDATE)
     }
 
     suspend fun postChannelUpdate(channelId: String, text: String): Result<Unit> = runCatching {
@@ -316,73 +304,51 @@ class KchatSocialRepository(context: Context) {
         ).await()
         Unit
     }.onFailure { e ->
-        if (e is CancellationException) throw e
-        handleFirestoreError(e, OperationType.UPDATE, "channels/$channelId")
+        if (e is Exception) handleError(e, "channels/$channelId", OperationType.UPDATE)
     }
 
     // --- KCHAT AI Persistence ---
-    fun observeAiConversations(uid: String): Flow<List<AiConversation>> = callbackFlow {
-        val reg = db.collection("users").document(uid).collection("ai_conversations")
-            .addSnapshotListener { snap, error ->
-                if (error != null) {
-                    handleFirestoreError(error, OperationType.LIST, "users/$uid/ai_conversations")
-                    close(error)
-                    return@addSnapshotListener
-                }
-                val list = snap?.documents?.mapNotNull { it.toObject(AiConversation::class.java) }
-                    ?.sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L } ?: emptyList()
-                trySend(list)
+    fun observeAiConversations(uid: String): Flow<List<AiConversation>> =
+        db.collection("users").document(uid).collection("ai_conversations")
+            .snapshots()
+            .map { qs ->
+                qs.documents.mapNotNull { doc ->
+                    doc.toObject(AiConversation::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
             }
-        awaitClose { reg.remove() }
-    }
 
-    fun observeAiMessages(uid: String, conversationId: String): Flow<List<AiMessage>> = callbackFlow {
-        val reg = db.collection("users").document(uid)
-            .collection("ai_conversations").document(conversationId)
-            .collection("messages")
-            .addSnapshotListener { snap, error ->
-                if (error != null) {
-                    handleFirestoreError(error, OperationType.LIST, "users/$uid/ai_conversations/$conversationId/messages")
-                    close(error)
-                    return@addSnapshotListener
-                }
-                val list = snap?.documents?.mapNotNull { it.toObject(AiMessage::class.java) }
-                    ?.sortedBy { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE } ?: emptyList()
-                trySend(list)
+    fun observeAiMessages(uid: String, conversationId: String): Flow<List<AiMessage>> =
+        db.collection("users").document(uid).collection("ai_conversations")
+            .document(conversationId).collection("messages")
+            .snapshots()
+            .map { qs ->
+                qs.documents.mapNotNull { doc ->
+                    doc.toObject(AiMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedBy { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
             }
-        awaitClose { reg.remove() }
-    }
 
-    fun observeAiMemories(uid: String): Flow<List<AiMemory>> = callbackFlow {
-        val reg = db.collection("users").document(uid).collection("ai_memories")
-            .addSnapshotListener { snap, error ->
-                if (error != null) {
-                    handleFirestoreError(error, OperationType.LIST, "users/$uid/ai_memories")
-                    close(error)
-                    return@addSnapshotListener
-                }
-                val list = snap?.documents?.mapNotNull { it.toObject(AiMemory::class.java) }
-                    ?.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L } ?: emptyList()
-                trySend(list)
+    fun observeAiMemories(uid: String): Flow<List<AiMemory>> =
+        db.collection("users").document(uid).collection("ai_memories")
+            .snapshots()
+            .map { qs ->
+                qs.documents.mapNotNull { doc ->
+                    doc.toObject(AiMemory::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
             }
-        awaitClose { reg.remove() }
-    }
 
     suspend fun createAiConversation(uid: String, title: String, chatScope: String): Result<String> = runCatching {
-        val docRef = db.collection("users").document(uid).collection("ai_conversations").document()
-        docRef.set(
-            mapOf(
-                "ownerId" to uid,
-                "title" to title.trim().take(120).ifBlank { "New conversation" },
-                "chatScope" to chatScope.trim().take(80).ifBlank { "assistant" },
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
-        docRef.id
+        val id = UUID.randomUUID().toString()
+        val payload = mapOf(
+            "ownerId" to uid,
+            "title" to title.trim().take(120).ifBlank { "New conversation" },
+            "chatScope" to chatScope.trim().take(80).ifBlank { "assistant" },
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        db.collection("users").document(uid).collection("ai_conversations").document(id).set(payload).await()
+        id
     }.onFailure { e ->
-        if (e is CancellationException) throw e
-        handleFirestoreError(e, OperationType.CREATE, "users/$uid/ai_conversations")
+        if (e is Exception) handleError(e, "users/$uid/ai_conversations", OperationType.CREATE)
     }
 
     suspend fun saveAiTurn(
@@ -394,71 +360,70 @@ class KchatSocialRepository(context: Context) {
     ): Result<Unit> = runCatching {
         val convoRef = db.collection("users").document(uid)
             .collection("ai_conversations").document(conversationId)
-        val userMsgRef = convoRef.collection("messages").document()
-        val modelMsgRef = convoRef.collection("messages").document()
+        val userMsgRef = convoRef.collection("messages").document(UUID.randomUUID().toString())
+        val modelMsgRef = convoRef.collection("messages").document(UUID.randomUUID().toString())
 
         userMsgRef.set(
             mapOf(
                 "ownerId" to uid,
                 "role" to "user",
-                "content" to userText.take(30000).ifBlank { " " },
+                "content" to userText.take(30_000).ifBlank { " " },
                 "createdAt" to FieldValue.serverTimestamp()
             )
         ).await()
-
         modelMsgRef.set(
             mapOf(
                 "ownerId" to uid,
                 "role" to "model",
-                "content" to modelText.take(30000).ifBlank { "Done." },
+                "content" to modelText.take(30_000).ifBlank { "Done." },
                 "createdAt" to FieldValue.serverTimestamp()
             )
         ).await()
 
-        val convoUpdates = mutableMapOf<String, Any>("updatedAt" to FieldValue.serverTimestamp())
+        val convoPatch = mutableMapOf<String, Any>(
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
         if (!newTitleIfFirst.isNullOrBlank()) {
-            convoUpdates["title"] = newTitleIfFirst.take(120)
+            convoPatch["title"] = newTitleIfFirst.take(120)
         }
-        convoRef.update(convoUpdates).await()
+        convoRef.update(convoPatch).await()
         Unit
     }.onFailure { e ->
-        if (e is CancellationException) throw e
-        handleFirestoreError(e, OperationType.WRITE, "users/$uid/ai_conversations/$conversationId")
+        if (e is Exception) handleError(e, "users/$uid/ai_conversations/$conversationId/messages", OperationType.CREATE)
     }
 
     suspend fun deleteAiConversation(uid: String, conversationId: String): Result<Unit> = runCatching {
         val convoRef = db.collection("users").document(uid)
             .collection("ai_conversations").document(conversationId)
         val msgs = convoRef.collection("messages").get().await()
-        for (doc in msgs.documents) doc.reference.delete().await()
+        msgs.documents.forEach { it.reference.delete().await() }
         convoRef.delete().await()
         Unit
     }.onFailure { e ->
-        if (e is CancellationException) throw e
-        handleFirestoreError(e, OperationType.DELETE, "users/$uid/ai_conversations/$conversationId")
+        if (e is Exception) handleError(e, "users/$uid/ai_conversations/$conversationId", OperationType.DELETE)
     }
 
     suspend fun addAiMemory(uid: String, memory: String): Result<Unit> = runCatching {
         val clean = memory.trim().take(500)
         require(clean.isNotEmpty()) { "Memory text cannot be empty" }
-        db.collection("users").document(uid).collection("ai_memories").document().set(
-            mapOf(
-                "ownerId" to uid,
-                "memory" to clean,
-                "createdAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
+        val id = UUID.randomUUID().toString()
+        db.collection("users").document(uid).collection("ai_memories").document(id)
+            .set(
+                mapOf(
+                    "ownerId" to uid,
+                    "memory" to clean,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
         Unit
     }.onFailure { e ->
-        if (e is CancellationException) throw e
-        handleFirestoreError(e, OperationType.CREATE, "users/$uid/ai_memories")
+        if (e is Exception) handleError(e, "users/$uid/ai_memories", OperationType.CREATE)
     }
 
     suspend fun deleteAiMemory(uid: String, memoryId: String): Result<Unit> = runCatching {
         db.collection("users").document(uid).collection("ai_memories").document(memoryId).delete().await()
         Unit
     }.onFailure { e ->
-        if (e is CancellationException) throw e
-        handleFirestoreError(e, OperationType.DELETE, "users/$uid/ai_memories/$memoryId")
+        if (e is Exception) handleError(e, "users/$uid/ai_memories/$memoryId", OperationType.DELETE)
     }
 }

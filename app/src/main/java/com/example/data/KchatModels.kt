@@ -21,7 +21,7 @@ data class UserAccount(
     val about: String = "Current mood · Available",
     val phoneNumber: String = "",
     val theme: String = "dark",
-    val font: String = "caveat",
+    val font: String = "sans",
     val dndMode: Boolean = false,
     val storyExpiryHours: Long = 24L,
     val privacyLastSeen: String = "everyone",
@@ -73,6 +73,25 @@ data class PublicProfile(
     val whoCanInvite: String = "everyone",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class PhoneIndexEntry(
+    @DocumentId val id: String = "",
+    val ownerId: String = "",
+    val userId: String = "",
+    val username: String = "",
+    val about: String = "",
+    val photoData: String? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+data class DeviceContactEntry(
+    val contactId: String,
+    val displayName: String,
+    val phoneNumber: String,
+    val phoneHashes: List<String>
 )
 
 @Keep
@@ -146,6 +165,7 @@ data class PrivateMessage(
 data class ChatGroup(
     @DocumentId val id: String = "",
     val name: String = "",
+    val description: String = "",
     val creatorId: String = "",
     val memberUids: List<String> = emptyList(),
     val memberNames: List<String> = emptyList(),

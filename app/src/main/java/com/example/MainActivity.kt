@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -13,7 +14,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -22,48 +22,44 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.ai.KchatAiService
-import com.example.auth.authStateFlow
+import com.example.ai.FirebaseAiRepository
+import com.example.auth.KchatAuthUser
+import com.example.auth.attemptAutoSignIn
+import com.example.auth.findActivity
 import com.example.auth.onAddAnotherAccountClicked
 import com.example.auth.signOut
 import com.example.data.KchatRepository
@@ -79,18 +75,23 @@ import com.example.ui.ChatTarget
 import com.example.ui.ChatThemeAndWallpaperDialog
 import com.example.ui.ContactInfoDialog
 import com.example.ui.CreateChannelDialog
+import com.example.ui.GroupInfoSheetDialog
 import com.example.ui.GroupVoiceChatOverlayDialog
 import com.example.ui.HomeTabsPane
 import com.example.ui.InAppBrowserDialog
 import com.example.ui.KchatAiOrb
 import com.example.ui.KchatAiScreen
+import com.example.ui.KchatTechAmbientBackground
 import com.example.ui.KchatViewModel
 import com.example.ui.MessageSearchDialog
+import com.example.ui.MyQrCodeDialog
 import com.example.ui.MyStatusDialog
 import com.example.ui.NewChatPickerDialog
 import com.example.ui.NewGroupDialog
 import com.example.ui.PhotoStoryComposerDialog
 import com.example.ui.ProfileSettingsScreen
+import com.example.ui.QuickDialpadDialog
+import com.example.ui.SettingsSection
 import com.example.ui.StatusPrivacyDialog
 import com.example.ui.StoryViewerDialog
 import com.example.ui.TextStoryComposerDialog
@@ -101,9 +102,10 @@ import com.example.ui.theme.KchatThemeMode
 import com.example.ui.theme.LocalKchatPalette
 import com.example.util.AppIconManager
 import com.example.util.AppPreferencesStore
+import com.example.util.KchatNetworkAdapter
 import com.example.util.PendingOutboxTracker
 import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.delay
 
@@ -125,11 +127,41 @@ private enum class SecondaryRoute {
 @Composable
 fun KchatRootApp() {
     val context = LocalContext.current
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val scope = rememberCoroutineScope()
     val appPrefs = remember(context) { AppPreferencesStore(context.applicationContext) }
+    val firebaseAuth = remember { Firebase.auth }
 
-    val authUser by Firebase.auth.authStateFlow()
-        .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
+    var authUser by remember { mutableStateOf(firebaseAuth.currentUser) }
+    var isCheckingSession by remember { mutableStateOf(firebaseAuth.currentUser == null) }
+
+    DisposableEffect(firebaseAuth) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            authUser = auth.currentUser
+            if (auth.currentUser != null) {
+                isCheckingSession = false
+            }
+        }
+        firebaseAuth.addAuthStateListener(listener)
+        onDispose { firebaseAuth.removeAuthStateListener(listener) }
+    }
+
+    LaunchedEffect(Unit) {
+        if (firebaseAuth.currentUser == null) {
+            attemptAutoSignIn(
+                context = context,
+                onAuthSuccess = {
+                    authUser = firebaseAuth.currentUser
+                    isCheckingSession = false
+                },
+                onUnauthenticated = {
+                    isCheckingSession = false
+                },
+                scope = scope
+            )
+        } else {
+            isCheckingSession = false
+        }
+    }
 
     var hasSeenWelcome by remember { mutableStateOf(appPrefs.hasSeenWelcome) }
     var unlockedThisSession by remember {
@@ -137,7 +169,18 @@ fun KchatRootApp() {
     }
 
     val user = authUser
-    if (user == null) {
+    if (isCheckingSession && user == null) {
+        KchatTheme {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(LocalKchatPalette.current.bg),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(color = LocalKchatPalette.current.accent)
+            }
+        }
+    } else if (user == null) {
         KchatTheme {
             if (!hasSeenWelcome) {
                 WelcomeOnboardingScreen(
@@ -147,7 +190,7 @@ fun KchatRootApp() {
                     }
                 )
             } else {
-                AuthScreen(onAuthSuccess = {})
+                AuthScreen(onAuthSuccess = { authUser = firebaseAuth.currentUser })
             }
         }
     } else if (!unlockedThisSession && appPrefs.appLockEnabled && appPrefs.appLockPin.length == 4) {
@@ -161,7 +204,6 @@ fun KchatRootApp() {
         key(user.uid) {
             AuthenticatedKchatShell(
                 firebaseUser = user,
-                credentialManager = credentialManager,
                 appPrefs = appPrefs
             )
         }
@@ -170,24 +212,26 @@ fun KchatRootApp() {
 
 @Composable
 private fun AuthenticatedKchatShell(
-    firebaseUser: FirebaseUser,
-    credentialManager: CredentialManager,
+    firebaseUser: KchatAuthUser,
     appPrefs: AppPreferencesStore
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val outbox = remember(context) { PendingOutboxTracker(context.applicationContext) }
+    val networkAdapter = remember(context) { KchatNetworkAdapter(context.applicationContext) }
     val viewModel: KchatViewModel = viewModel(
         key = firebaseUser.uid,
         factory = viewModelFactory {
             initializer {
                 KchatViewModel(
                     currentUserId = firebaseUser.uid,
+                    appContext = context.applicationContext,
                     repo = KchatRepository(context.applicationContext),
                     socialRepo = KchatSocialRepository(context.applicationContext),
-                    aiService = KchatAiService(),
+                    aiService = FirebaseAiRepository(),
                     outbox = outbox,
-                    appPrefs = appPrefs
+                    appPrefs = appPrefs,
+                    networkAdapter = networkAdapter
                 )
             }
         }
@@ -200,6 +244,9 @@ private fun AuthenticatedKchatShell(
     val userAccount by viewModel.userAccount.collectAsStateWithLifecycle()
     val publicProfiles by viewModel.publicProfiles.collectAsStateWithLifecycle()
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+    val deviceContacts by viewModel.deviceContacts.collectAsStateWithLifecycle()
+    val matchedPhoneContacts by viewModel.matchedPhoneContacts.collectAsStateWithLifecycle()
+    val syncingContacts by viewModel.syncingContacts.collectAsStateWithLifecycle()
     val privateChats by viewModel.privateChats.collectAsStateWithLifecycle()
     val groups by viewModel.groups.collectAsStateWithLifecycle()
     val calls by viewModel.calls.collectAsStateWithLifecycle()
@@ -210,6 +257,7 @@ private fun AuthenticatedKchatShell(
     val aiMessages by viewModel.activeAiMessages.collectAsStateWithLifecycle()
     val aiStreamingText by viewModel.aiStreamingText.collectAsStateWithLifecycle()
     val aiBusy by viewModel.aiBusy.collectAsStateWithLifecycle()
+    val aiImageState by viewModel.aiImageState.collectAsStateWithLifecycle()
     val aiMemories by viewModel.aiMemories.collectAsStateWithLifecycle()
     val activeTarget by viewModel.activeTarget.collectAsStateWithLifecycle()
     val privateMessages by viewModel.activePrivateMessages.collectAsStateWithLifecycle()
@@ -225,6 +273,22 @@ private fun AuthenticatedKchatShell(
     val presenceToast by viewModel.presenceToast.collectAsStateWithLifecycle()
     val generatedRecoveryCode by viewModel.generatedRecoveryCode.collectAsStateWithLifecycle()
     val activeStoryReplies by viewModel.activeStoryReplies.collectAsStateWithLifecycle()
+    val screenSecurityEnabled by viewModel.screenSecurityEnabled.collectAsStateWithLifecycle()
+    val mutedGroupIds by viewModel.mutedGroupIds.collectAsStateWithLifecycle()
+    val networkState by viewModel.networkState.collectAsStateWithLifecycle()
+    val driverSnapshot by viewModel.driverSnapshot.collectAsStateWithLifecycle()
+    val isFlushingOutbox by viewModel.isFlushingOutbox.collectAsStateWithLifecycle()
+    val adaptiveMediaEnabled by viewModel.adaptiveMediaEnabled.collectAsStateWithLifecycle()
+
+    // Apply FLAG_SECURE dynamically when user enables Screen Security
+    SideEffect {
+        val window = context.findActivity()?.window ?: return@SideEffect
+        if (screenSecurityEnabled) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
 
     var hasNotifPermission by remember {
         mutableStateOf(
@@ -270,7 +334,9 @@ private fun AuthenticatedKchatShell(
             }
         }
 
+        var selectedHomeTab by remember { mutableIntStateOf(0) }
         var secondaryRoute by remember { mutableStateOf(SecondaryRoute.NONE) }
+        var selectedSettingsSection by remember { mutableStateOf(SettingsSection.HUB) }
         var showNewChatPicker by remember { mutableStateOf(false) }
         var showNewGroupDialog by remember { mutableStateOf(false) }
         var showContactInfoDialog by remember { mutableStateOf(false) }
@@ -283,6 +349,8 @@ private fun AuthenticatedKchatShell(
         var showMyStatusDialog by remember { mutableStateOf(false) }
         var showStoryPrivacyDialog by remember { mutableStateOf(false) }
         var showCreateChannelDialog by remember { mutableStateOf(false) }
+        var showMyQrDialog by remember { mutableStateOf(false) }
+        var showDialpadDialog by remember { mutableStateOf(false) }
         var viewingStoryId by remember { mutableStateOf<String?>(null) }
         var storyAudience by remember { mutableStateOf("all_contacts") }
         var browserUrl by remember { mutableStateOf<String?>(null) }
@@ -296,6 +364,22 @@ private fun AuthenticatedKchatShell(
                 } catch (_: Exception) {
                     viewModel.showToast("Could not open link")
                 }
+            }
+        }
+
+        val shareInviteToContact: (String, String?) -> Unit = { recipientLabel, phone ->
+            val targetName = recipientLabel.ifBlank { phone ?: "friend" }
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(
+                    Intent.EXTRA_TEXT,
+                    "Hey $targetName! Join me on KCHAT so we can message and call in real time."
+                )
+            }
+            try {
+                context.startActivity(Intent.createChooser(sendIntent, "Invite to KCHAT"))
+            } catch (_: Exception) {
+                viewModel.showToast("No sharing app available")
             }
         }
 
@@ -317,9 +401,12 @@ private fun AuthenticatedKchatShell(
                             messages = aiMessages,
                             streamingText = aiStreamingText,
                             isBusy = aiBusy,
+                            aiImageState = aiImageState,
                             memories = aiMemories,
                             onBack = { secondaryRoute = SecondaryRoute.NONE },
                             onSendPrompt = viewModel::sendAiAssistantPrompt,
+                            onGenerateImage = viewModel::generateAiImage,
+                            onClearAiImage = viewModel::clearAiImage,
                             onSelectConversation = viewModel::selectAiConversation,
                             onNewChat = viewModel::startNewAiConversation,
                             onDeleteConversation = viewModel::deleteAiConversation,
@@ -330,6 +417,7 @@ private fun AuthenticatedKchatShell(
 
                     SecondaryRoute.SETTINGS -> {
                         ProfileSettingsScreen(
+                            initialSection = selectedSettingsSection,
                             userAccount = userAccount,
                             myProfile = myProfile,
                             contacts = contacts,
@@ -338,6 +426,7 @@ private fun AuthenticatedKchatShell(
                             currentUserId = firebaseUser.uid,
                             generatedRecoveryCode = generatedRecoveryCode,
                             appLockEnabled = appLockEnabled,
+                            screenSecurityEnabled = screenSecurityEnabled,
                             enterToSend = enterToSend,
                             savedAccounts = savedAccounts,
                             hasNotificationPermission = hasNotifPermission,
@@ -350,6 +439,7 @@ private fun AuthenticatedKchatShell(
                                 appLockEnabled = enabled
                                 viewModel.showToast(if (enabled) "App Lock enabled" else "App Lock disabled")
                             },
+                            onSetScreenSecurity = viewModel::setScreenSecurityEnabled,
                             onSetEnterToSend = { enabled ->
                                 appPrefs.enterToSend = enabled
                                 enterToSend = enabled
@@ -366,7 +456,6 @@ private fun AuthenticatedKchatShell(
                             onAddAnotherAccount = {
                                 onAddAnotherAccountClicked(
                                     context = context,
-                                    credentialManager = credentialManager,
                                     onAuthSuccess = {
                                         savedAccounts = appPrefs.getSavedAccounts()
                                         secondaryRoute = SecondaryRoute.NONE
@@ -383,36 +472,47 @@ private fun AuthenticatedKchatShell(
                                     ?: PublicProfile(userId = entry.contactUid, username = entry.contactUsername)
                                 viewModel.addOrUpdateContact(p, blocked = false, toastOnSuccess = "${entry.contactUsername} unblocked")
                             },
+                            onOpenMyQr = { showMyQrDialog = true },
                             onSignOut = {
                                 signOut(
-                                    credentialManager = credentialManager,
+                                    context = context,
                                     scope = scope,
                                     onBeforeSignOut = { viewModel.onBeforeSignOut() }
                                 )
                             },
                             onDeleteAccount = {
                                 viewModel.deleteAccount {
-                                    signOut(credentialManager = credentialManager, scope = scope)
+                                    signOut(context = context, scope = scope)
                                 }
-                            }
+                            },
+                            networkState = networkState,
+                            driverSnapshot = driverSnapshot,
+                            pendingOutboxCount = pendingOutboxCount,
+                            isFlushingOutbox = isFlushingOutbox,
+                            adaptiveMediaEnabled = adaptiveMediaEnabled,
+                            onRefreshAndFlush = { viewModel.refreshNetworkAndDrivers(silent = false) },
+                            onSetAdaptiveMediaEnabled = viewModel::setAdaptiveMediaEnabled
                         )
                     }
 
                     SecondaryRoute.NONE -> {
                         BoxWithConstraints(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .windowInsetsPadding(WindowInsets.safeDrawing)
+                            modifier = Modifier.fillMaxSize()
                         ) {
                             val isTabletSplit = maxWidth >= 840.dp
                             val currentTarget = activeTarget
 
                             val homePane: @Composable (Modifier) -> Unit = { mod ->
                                 HomeTabsPane(
+                                    selectedTab = selectedHomeTab,
+                                    onSelectTab = { selectedHomeTab = it },
                                     currentUserId = firebaseUser.uid,
                                     userAccount = userAccount,
                                     publicProfiles = publicProfiles,
                                     contacts = contacts,
+                                    deviceContacts = deviceContacts,
+                                    matchedPhoneContacts = matchedPhoneContacts,
+                                    syncingContacts = syncingContacts,
                                     privateChats = privateChats,
                                     groups = groups,
                                     calls = calls,
@@ -424,7 +524,18 @@ private fun AuthenticatedKchatShell(
                                     onOpenAiAssistant = { secondaryRoute = SecondaryRoute.AI_ASSISTANT },
                                     onOpenNewChatPicker = { showNewChatPicker = true },
                                     onOpenNewGroupDialog = { showNewGroupDialog = true },
-                                    onOpenSettings = { secondaryRoute = SecondaryRoute.SETTINGS },
+                                    onOpenSettingsSection = { sec ->
+                                        selectedSettingsSection = sec
+                                        secondaryRoute = SecondaryRoute.SETTINGS
+                                    },
+                                    onOpenMyQr = { showMyQrDialog = true },
+                                    onOpenDialpad = { showDialpadDialog = true },
+                                    onScanPhoneContacts = { silent ->
+                                        viewModel.scanDeviceContacts(context, silent = silent)
+                                    },
+                                    onInvitePhoneContact = { dc ->
+                                        shareInviteToContact(dc.displayName, dc.phoneNumber)
+                                    },
                                     onToggleDnd = { dnd ->
                                         viewModel.updateUserPreferences(
                                             mapOf("dndMode" to dnd),
@@ -442,7 +553,31 @@ private fun AuthenticatedKchatShell(
                                     },
                                     onOpenCreateChannel = { showCreateChannelDialog = true },
                                     onToggleFollowChannel = viewModel::toggleFollowChannel,
+                                    onAddAnotherAccount = {
+                                        onAddAnotherAccountClicked(
+                                            context = context,
+                                            onAuthSuccess = {
+                                                savedAccounts = appPrefs.getSavedAccounts()
+                                                viewModel.showToast("Account switched")
+                                            },
+                                            onAuthError = { msg -> viewModel.showToast(msg) },
+                                            scope = scope
+                                        )
+                                    },
+                                    onSignOut = {
+                                        signOut(
+                                            context = context,
+                                            scope = scope,
+                                            onBeforeSignOut = { viewModel.onBeforeSignOut() }
+                                        )
+                                    },
                                     pendingOutboxCount = pendingOutboxCount,
+                                    networkState = networkState,
+                                    isFlushingOutbox = isFlushingOutbox,
+                                    onOpenSystemDrivers = {
+                                        selectedSettingsSection = SettingsSection.SYSTEM_DRIVERS
+                                        secondaryRoute = SecondaryRoute.SETTINGS
+                                    },
                                     modifier = mod
                                 )
                             }
@@ -450,11 +585,11 @@ private fun AuthenticatedKchatShell(
                             val detailPane: @Composable (Modifier, Boolean) -> Unit = { mod, showBack ->
                                 val target = currentTarget
                                 if (target == null) {
-                                    Box(
-                                        modifier = mod.fillMaxSize().background(palette.bg),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    KchatTechAmbientBackground(modifier = mod.fillMaxSize()) {
+                                        Column(
+                                            modifier = Modifier.align(Alignment.Center),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
                                             KchatAiOrb(size = 72.dp)
                                             Spacer(modifier = Modifier.height(14.dp))
                                             Text("Select a chat to start messaging", style = MaterialTheme.typography.titleLarge, color = palette.text)
@@ -555,16 +690,18 @@ private fun AuthenticatedKchatShell(
                                         onShowToast = viewModel::showToast,
                                         pendingOutboxCount = pendingOutboxCount,
                                         enterToSend = enterToSend,
+                                        networkState = networkState,
+                                        adaptiveMediaEnabled = adaptiveMediaEnabled,
                                         onStartGroupVoiceChat = viewModel::startGroupVoiceChat,
                                         onOpenUrl = openExternalOrInAppUrl,
-                                        modifier = mod
+                                        modifier = mod.windowInsetsPadding(WindowInsets.safeDrawing)
                                     )
                                 }
                             }
 
                             if (isTabletSplit) {
                                 Row(modifier = Modifier.fillMaxSize()) {
-                                    homePane(Modifier.width(360.dp).fillMaxHeight())
+                                    homePane(Modifier.width(380.dp).fillMaxHeight())
                                     Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(palette.border))
                                     detailPane(Modifier.weight(1f).fillMaxHeight(), false)
                                 }
@@ -604,14 +741,43 @@ private fun AuthenticatedKchatShell(
         }
 
         // --- Dialogs & Overlays ---
+        if (showMyQrDialog) {
+            MyQrCodeDialog(
+                username = userAccount?.username ?: firebaseUser.displayName ?: "KCHAT User",
+                uid = firebaseUser.uid,
+                phoneNumber = userAccount?.phoneNumber.orEmpty(),
+                photoData = myProfile?.photoData,
+                onDismiss = { showMyQrDialog = false }
+            )
+        }
+
+        if (showDialpadDialog) {
+            QuickDialpadDialog(
+                currentUserId = firebaseUser.uid,
+                profiles = publicProfiles,
+                matchedPhoneContacts = matchedPhoneContacts,
+                deviceContacts = deviceContacts,
+                onDismiss = { showDialpadDialog = false },
+                onStartCall = viewModel::startCall,
+                onInvitePhoneNumber = { num ->
+                    shareInviteToContact(num, num)
+                }
+            )
+        }
+
         if (showNewChatPicker) {
             NewChatPickerDialog(
                 currentUserId = firebaseUser.uid,
                 profiles = publicProfiles,
+                matchedPhoneContacts = matchedPhoneContacts,
+                deviceContacts = deviceContacts,
                 onDismiss = { showNewChatPicker = false },
                 onSelectProfile = { profile ->
                     viewModel.addOrUpdateContact(profile)
                     viewModel.openPrivateChat(profile.userId)
+                },
+                onInviteDeviceContact = { dc ->
+                    shareInviteToContact(dc.displayName, dc.phoneNumber)
                 }
             )
         }
@@ -658,40 +824,22 @@ private fun AuthenticatedKchatShell(
         if (showGroupInfoDialog && currentTarget is ChatTarget.Group) {
             val grp = groups.firstOrNull { it.id == currentTarget.groupId }
             if (grp != null) {
-                AlertDialog(
-                    onDismissRequest = { showGroupInfoDialog = false },
-                    title = { Text("${grp.name} (${grp.memberUids.size} / 5,000)") },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    showGroupInfoDialog = false
-                                    viewModel.startGroupVoiceChat(grp)
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFF2563EB),
-                                    contentColor = Color.White
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Start Voice Chat", fontWeight = FontWeight.Bold)
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    showGroupInfoDialog = false
-                                    showAddGroupMembersDialog = true
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Text("Add Members") }
-                            Text("Members (${grp.memberNames.size}):", fontWeight = FontWeight.Bold)
-                            Column(modifier = Modifier.height(180.dp).verticalScroll(rememberScrollState())) {
-                                grp.memberNames.forEach { memberName ->
-                                    Text("• $memberName", color = palette.text)
-                                }
-                            }
-                        }
+                GroupInfoSheetDialog(
+                    group = grp,
+                    groupMessages = groupMessages,
+                    isMuted = mutedGroupIds.contains(grp.id),
+                    onDismiss = { showGroupInfoDialog = false },
+                    onStartVoiceChat = { viewModel.startGroupVoiceChat(grp) },
+                    onOpenAddMembers = { showAddGroupMembersDialog = true },
+                    onOpenMessageSearch = { showSearchDialog = true },
+                    onToggleMute = { viewModel.toggleGroupMuted(grp.id) },
+                    onOpenThemeModal = {
+                        viewModel.resetWallpaperState()
+                        showThemeDialog = true
                     },
-                    confirmButton = { TextButton(onClick = { showGroupInfoDialog = false }) { Text("Close") } }
+                    onUpdateGroupDetails = { newName, newDesc ->
+                        viewModel.updateGroupDetails(grp.id, newName, newDesc)
+                    }
                 )
             }
         }

@@ -1,10 +1,12 @@
 package com.example.ui
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.util.Base64
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.ai.KchatAiService
+import com.example.ai.AiRepository
+import com.example.auth.KchatAuthUser
 import com.example.data.AiConversation
 import com.example.data.AiMemory
 import com.example.data.AiMessage
@@ -12,6 +14,7 @@ import com.example.data.CallRecord
 import com.example.data.ChannelItem
 import com.example.data.ChatGroup
 import com.example.data.ContactEntry
+import com.example.data.DeviceContactEntry
 import com.example.data.GroupMessage
 import com.example.data.KchatRepository
 import com.example.data.KchatSocialRepository
@@ -22,11 +25,15 @@ import com.example.data.StoryItem
 import com.example.data.StoryReply
 import com.example.data.UiState
 import com.example.data.UserAccount
-import com.google.firebase.auth.FirebaseUser
-import com.google.firebase.firestore.FirebaseFirestoreException
 import com.example.util.AppPreferencesStore
+import com.example.util.DeviceContactsHelper
+import com.example.util.DeviceDriverSnapshot
+import com.example.util.KchatDriverCoordinator
+import com.example.util.KchatNetworkAdapter
 import com.example.util.KchatSoundEngine
+import com.example.util.NetworkAdapterState
 import com.example.util.PendingOutboxTracker
+import com.example.util.QueuedOutgoingMessage
 import com.example.util.SavedAccountSummary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -60,11 +67,13 @@ data class InlineAiNote(
 @OptIn(ExperimentalCoroutinesApi::class)
 class KchatViewModel(
     val currentUserId: String,
+    private val appContext: Context,
     private val repo: KchatRepository,
     private val socialRepo: KchatSocialRepository,
-    private val aiService: KchatAiService,
+    private val aiService: AiRepository,
     private val outbox: PendingOutboxTracker,
-    private val appPrefs: AppPreferencesStore
+    private val appPrefs: AppPreferencesStore,
+    private val networkAdapter: KchatNetworkAdapter
 ) : ViewModel() {
 
     private val _toastMessage = MutableStateFlow<String?>(null)
@@ -76,12 +85,28 @@ class KchatViewModel(
     private val _pendingOutboxCount = MutableStateFlow(outbox.pendingCount())
     val pendingOutboxCount: StateFlow<Int> = _pendingOutboxCount.asStateFlow()
 
+    private val _isFlushingOutbox = MutableStateFlow(false)
+    val isFlushingOutbox: StateFlow<Boolean> = _isFlushingOutbox.asStateFlow()
+
+    private val _adaptiveMediaEnabled = MutableStateFlow(appPrefs.adaptiveMediaEnabled)
+    val adaptiveMediaEnabled: StateFlow<Boolean> = _adaptiveMediaEnabled.asStateFlow()
+
+    val networkState: StateFlow<NetworkAdapterState> = networkAdapter.state
+
+    private val _driverSnapshot = MutableStateFlow(
+        KchatDriverCoordinator.inspectSystemDrivers(
+            context = appContext,
+            networkState = networkAdapter.state.value,
+            pendingOutboxCount = _pendingOutboxCount.value,
+            screenSecurityEnabled = appPrefs.screenSecurityEnabled,
+            appLockEnabled = appPrefs.appLockEnabled,
+            adaptiveMediaEnabled = appPrefs.adaptiveMediaEnabled
+        )
+    )
+    val driverSnapshot: StateFlow<DeviceDriverSnapshot> = _driverSnapshot.asStateFlow()
+
     private fun <T> Flow<T>.guardFirestore(defaultValue: T): Flow<T> = catch { e ->
-        if (e is CancellationException) {
-            val fsEx = generateSequence(e as Throwable) { it.cause }
-                .firstOrNull { it is FirebaseFirestoreException }
-            if (fsEx == null) throw e
-        }
+        if (e is CancellationException) throw e
         _toastMessage.value = e.localizedMessage ?: "Sync error occurred"
         emit(defaultValue)
     }
@@ -126,6 +151,21 @@ class KchatViewModel(
         .guardFirestore(emptyList())
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    private val _deviceContacts = MutableStateFlow<List<DeviceContactEntry>>(emptyList())
+    val deviceContacts: StateFlow<List<DeviceContactEntry>> = _deviceContacts.asStateFlow()
+
+    private val _matchedPhoneContacts = MutableStateFlow<Map<String, PublicProfile>>(emptyMap())
+    val matchedPhoneContacts: StateFlow<Map<String, PublicProfile>> = _matchedPhoneContacts.asStateFlow()
+
+    private val _syncingContacts = MutableStateFlow(false)
+    val syncingContacts: StateFlow<Boolean> = _syncingContacts.asStateFlow()
+
+    private val _screenSecurityEnabled = MutableStateFlow(appPrefs.screenSecurityEnabled)
+    val screenSecurityEnabled: StateFlow<Boolean> = _screenSecurityEnabled.asStateFlow()
+
+    private val _mutedGroupIds = MutableStateFlow(appPrefs.mutedGroupIds)
+    val mutedGroupIds: StateFlow<Set<String>> = _mutedGroupIds.asStateFlow()
+
     private val _activeTarget = MutableStateFlow<ChatTarget?>(null)
     val activeTarget: StateFlow<ChatTarget?> = _activeTarget.asStateFlow()
 
@@ -161,6 +201,9 @@ class KchatViewModel(
 
     private val _aiBusy = MutableStateFlow(false)
     val aiBusy: StateFlow<Boolean> = _aiBusy.asStateFlow()
+
+    private val _aiImageState = MutableStateFlow<UiState<Bitmap>?>(null)
+    val aiImageState: StateFlow<UiState<Bitmap>?> = _aiImageState.asStateFlow()
 
     private val _inlineAiNotes = MutableStateFlow<Map<String, List<InlineAiNote>>>(emptyMap())
     val inlineAiNotes: StateFlow<Map<String, List<InlineAiNote>>> = _inlineAiNotes.asStateFlow()
@@ -207,15 +250,38 @@ class KchatViewModel(
         viewModelScope.launch {
             repo.updateOnlinePresence(currentUserId, true, "Online")
         }
-        // Periodic check for offline/unsent messages > 5 minutes
+        viewModelScope.launch {
+            networkAdapter.state.collect { netState ->
+                refreshDriverSnapshot()
+                if (netState.isConnected && netState.isValidated) {
+                    repo.syncCloudConnection()
+                    flushPendingOutbox(silent = true)
+                }
+            }
+        }
+        viewModelScope.launch {
+            combine(privateChats, userAccount, networkState) { chats, acc, net ->
+                Triple(chats, acc, net)
+            }.collect { (chats, acc, net) ->
+                if (net.isConnected && acc?.deliveryReceipts != false) {
+                    chats.filter {
+                        it.lastMessageSenderId != currentUserId &&
+                            it.lastMessageStatus == "sent" &&
+                            (activeTarget.value as? ChatTarget.Private)?.chatId != it.id
+                    }.forEach { chat ->
+                        repo.markIncomingMessagesDelivered(chat.id, currentUserId)
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
             while (true) {
                 outbox.checkOverdueAndNotify()
                 _pendingOutboxCount.value = outbox.pendingCount()
+                refreshDriverSnapshot()
                 delay(20_000L)
             }
         }
-        // Online presence toast monitor
         viewModelScope.launch {
             combine(publicProfiles, contacts, userAccount) { profiles, contactList, account ->
                 Triple(profiles, contactList, account)
@@ -236,7 +302,6 @@ class KchatViewModel(
                 previousOnlineState = nextMap
             }
         }
-        // In-chat Message Arrived Sound (ONLY when user has private or group chat open!)
         viewModelScope.launch {
             combine(activeTarget, activePrivateMessages, activeGroupMessages, userAccount) { target, priv, grp, acc ->
                 listOf(target, priv, grp, acc)
@@ -268,7 +333,6 @@ class KchatViewModel(
                 }
             }
         }
-        // Chat Automation AI Auto-Reply Bot
         viewModelScope.launch {
             combine(userAccount, privateChats, groups, publicProfiles) { acc, chats, grpList, profiles ->
                 listOf(acc, chats, grpList, profiles)
@@ -333,6 +397,8 @@ class KchatViewModel(
                 val reply = aiService.streamAssistantReply(prompt, emptyList(), emptyList(), peer.username) {}
                 val cleanReply = "[AI Bot] ${reply.take(400)}"
                 repo.sendPrivateMessage(currentUserId, acc.username, peer.userId, peer.username, cleanReply)
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
             }
         }
@@ -346,12 +412,14 @@ class KchatViewModel(
                 val reply = aiService.streamAssistantReply(prompt, emptyList(), emptyList(), group.name) {}
                 val cleanReply = "[AI Bot] ${reply.take(400)}"
                 repo.sendGroupMessage(group, currentUserId, acc.username, cleanReply)
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
             }
         }
     }
 
-    fun ensureInitialized(user: FirebaseUser) {
+    fun ensureInitialized(user: KchatAuthUser) {
         appPrefs.hasSeenWelcome = true
         appPrefs.upsertSavedAccount(
             SavedAccountSummary(
@@ -369,11 +437,168 @@ class KchatViewModel(
         }
     }
 
+    fun scanDeviceContacts(context: Context, silent: Boolean = false) {
+        if (_syncingContacts.value) return
+        _syncingContacts.value = true
+        viewModelScope.launch {
+            try {
+                val localContacts = DeviceContactsHelper.readPhoneContacts(context)
+                _deviceContacts.value = localContacts
+                val hashes = localContacts.flatMap { it.phoneHashes }.distinct()
+                if (hashes.isNotEmpty()) {
+                    val matchedByHash = repo.findProfilesByPhoneHashes(hashes).getOrThrow()
+                    val matchedByContact = buildMap {
+                        localContacts.forEach { entry ->
+                            val found = entry.phoneHashes.firstNotNullOfOrNull { h ->
+                                matchedByHash[h]?.takeIf { it.userId != currentUserId }
+                            }
+                            if (found != null) {
+                                put(entry.contactId, found)
+                            }
+                        }
+                    }
+                    _matchedPhoneContacts.value = matchedByContact
+                    if (!silent) {
+                        _toastMessage.value = "Synced ${localContacts.size} phone contacts (${matchedByContact.size} on KCHAT)"
+                    }
+                } else {
+                    _matchedPhoneContacts.value = emptyMap()
+                    if (!silent) {
+                        _toastMessage.value = "No phone numbers found on device"
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!silent) {
+                    _toastMessage.value = e.localizedMessage ?: "Could not scan phone contacts"
+                }
+            } finally {
+                _syncingContacts.value = false
+            }
+        }
+    }
+
+    fun setScreenSecurityEnabled(enabled: Boolean) {
+        appPrefs.screenSecurityEnabled = enabled
+        _screenSecurityEnabled.value = enabled
+        refreshDriverSnapshot()
+        _toastMessage.value = if (enabled) "Screen security enabled" else "Screen security disabled"
+    }
+
+    fun setAdaptiveMediaEnabled(enabled: Boolean) {
+        appPrefs.adaptiveMediaEnabled = enabled
+        _adaptiveMediaEnabled.value = enabled
+        refreshDriverSnapshot()
+        _toastMessage.value = if (enabled) "Smart adaptive compression enabled" else "Full media preset enabled"
+    }
+
+    fun refreshNetworkAndDrivers(silent: Boolean = false) {
+        networkAdapter.refreshNow()
+        refreshDriverSnapshot()
+        viewModelScope.launch {
+            repo.syncCloudConnection()
+            flushPendingOutbox(silent = silent)
+        }
+    }
+
+    private fun refreshDriverSnapshot() {
+        _driverSnapshot.value = KchatDriverCoordinator.inspectSystemDrivers(
+            context = appContext,
+            networkState = networkAdapter.state.value,
+            pendingOutboxCount = _pendingOutboxCount.value,
+            screenSecurityEnabled = _screenSecurityEnabled.value,
+            appLockEnabled = appPrefs.appLockEnabled,
+            adaptiveMediaEnabled = _adaptiveMediaEnabled.value
+        )
+    }
+
+    fun flushPendingOutbox(silent: Boolean = false) {
+        if (_isFlushingOutbox.value) return
+        val queued = outbox.getQueuedMessages()
+        if (queued.isEmpty()) {
+            _pendingOutboxCount.value = outbox.pendingCount()
+            refreshDriverSnapshot()
+            if (!silent) {
+                _toastMessage.value = "Network & messaging engine synced"
+            }
+            return
+        }
+        _isFlushingOutbox.value = true
+        viewModelScope.launch {
+            try {
+                var delivered = 0
+                val meName = userAccount.value?.username?.ifBlank { "Me" } ?: "Me"
+                for (item in queued) {
+                    val result = if (item.isGroup) {
+                        val grp = groups.value.firstOrNull { it.id == item.targetId }
+                        if (grp != null) {
+                            repo.sendGroupMessage(
+                                group = grp,
+                                senderUid = currentUserId,
+                                senderName = meName,
+                                text = item.text,
+                                messageType = item.messageType,
+                                mediaData = item.mediaData,
+                                mediaName = item.mediaName
+                            ).map { item.targetId }
+                        } else {
+                            Result.failure(IllegalStateException("Group unavailable"))
+                        }
+                    } else {
+                        repo.sendPrivateMessage(
+                            senderUid = currentUserId,
+                            senderName = meName,
+                            recipientUid = item.targetId,
+                            recipientName = item.targetName,
+                            text = item.text,
+                            messageType = item.messageType,
+                            mediaData = item.mediaData,
+                            mediaName = item.mediaName,
+                            disappearingSeconds = item.disappearingSeconds
+                        )
+                    }
+                    if (result.isSuccess) {
+                        outbox.markSent(item.key)
+                        delivered++
+                    }
+                }
+                _pendingOutboxCount.value = outbox.pendingCount()
+                refreshDriverSnapshot()
+                if (!silent && delivered > 0) {
+                    _toastMessage.value = "Delivered $delivered queued message(s)"
+                }
+            } finally {
+                _isFlushingOutbox.value = false
+            }
+        }
+    }
+
+    override fun onCleared() {
+        networkAdapter.unregister()
+        super.onCleared()
+    }
+
+    fun toggleGroupMuted(groupId: String) {
+        val next = _mutedGroupIds.value.toMutableSet()
+        val nowMuted = if (next.contains(groupId)) {
+            next.remove(groupId)
+            false
+        } else {
+            next.add(groupId)
+            true
+        }
+        appPrefs.mutedGroupIds = next
+        _mutedGroupIds.value = next
+        _toastMessage.value = if (nowMuted) "Group notifications muted" else "Group notifications on"
+    }
+
     fun clearToast() { _toastMessage.value = null }
     fun showToast(message: String) { _toastMessage.value = message }
     fun clearPresenceToast() { _presenceToast.value = null }
     fun clearRecoveryCode() { _generatedRecoveryCode.value = null }
     fun resetWallpaperState() { _wallpaperState.value = null }
+    fun clearAiImage() { _aiImageState.value = null }
 
     fun openPrivateChat(peerUid: String) {
         val chatId = KchatRepository.deterministicChatId(currentUserId, peerUid)
@@ -440,10 +665,23 @@ class KchatViewModel(
         }
 
         val pendingKey = "pm_${peerProfile.userId}_${System.currentTimeMillis()}"
-        outbox.markPending(pendingKey, text)
+        outbox.enqueueOutgoing(
+            QueuedOutgoingMessage(
+                key = pendingKey,
+                isGroup = false,
+                targetId = peerProfile.userId,
+                targetName = peerProfile.username,
+                text = text,
+                messageType = messageType,
+                mediaData = mediaData,
+                mediaName = mediaName,
+                disappearingSeconds = disappearing
+            )
+        )
         _pendingOutboxCount.value = outbox.pendingCount()
-        if (!outbox.isOnline()) {
-            _toastMessage.value = "Offline — queued. You'll be notified if unsent after 5 mins."
+        refreshDriverSnapshot()
+        if (!networkAdapter.state.value.isConnected) {
+            _toastMessage.value = "Offline — queued for instant auto-delivery when connected"
         }
 
         viewModelScope.launch {
@@ -461,8 +699,9 @@ class KchatViewModel(
             ).onSuccess {
                 outbox.markSent(pendingKey)
                 _pendingOutboxCount.value = outbox.pendingCount()
+                refreshDriverSnapshot()
             }.onFailure {
-                _toastMessage.value = it.localizedMessage ?: "Message pending in outbox"
+                _toastMessage.value = it.localizedMessage ?: "Message queued in smart outbox"
             }
         }
     }
@@ -483,10 +722,22 @@ class KchatViewModel(
             return
         }
         val pendingKey = "gm_${group.id}_${System.currentTimeMillis()}"
-        outbox.markPending(pendingKey, text)
+        outbox.enqueueOutgoing(
+            QueuedOutgoingMessage(
+                key = pendingKey,
+                isGroup = true,
+                targetId = group.id,
+                targetName = group.name,
+                text = text,
+                messageType = messageType,
+                mediaData = mediaData,
+                mediaName = mediaName
+            )
+        )
         _pendingOutboxCount.value = outbox.pendingCount()
-        if (!outbox.isOnline()) {
-            _toastMessage.value = "Offline — queued. You'll be notified if unsent after 5 mins."
+        refreshDriverSnapshot()
+        if (!networkAdapter.state.value.isConnected) {
+            _toastMessage.value = "Offline — queued for instant auto-delivery when connected"
         }
 
         viewModelScope.launch {
@@ -502,8 +753,9 @@ class KchatViewModel(
             ).onSuccess {
                 outbox.markSent(pendingKey)
                 _pendingOutboxCount.value = outbox.pendingCount()
+                refreshDriverSnapshot()
             }.onFailure {
-                _toastMessage.value = it.localizedMessage ?: "Group message pending in outbox"
+                _toastMessage.value = it.localizedMessage ?: "Group message queued in smart outbox"
             }
         }
     }
@@ -569,7 +821,6 @@ class KchatViewModel(
         }
     }
 
-    // --- Contacts & Chat Settings ---
     fun addOrUpdateContact(
         profile: PublicProfile,
         pinned: Boolean? = null,
@@ -629,6 +880,14 @@ class KchatViewModel(
         }
     }
 
+    fun updateGroupDetails(groupId: String, name: String, description: String) {
+        viewModelScope.launch {
+            repo.updateGroupDetails(groupId, name, description)
+                .onSuccess { _toastMessage.value = "Group details updated" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not update group" }
+        }
+    }
+
     fun addMembersToGroup(group: ChatGroup, newMembers: List<PublicProfile>) {
         val allowed = newMembers.filter { it.whoCanAddToGroups != "nobody" }
         if (allowed.isEmpty()) {
@@ -678,7 +937,6 @@ class KchatViewModel(
         }
     }
 
-    // --- Profile, Privacy, Appearance & Security ---
     fun updateProfile(username: String, about: String, phone: String, photoData: String?, clearPhoto: Boolean = false) {
         viewModelScope.launch {
             repo.updateProfile(currentUserId, username, about, phone, photoData, clearPhoto)
@@ -715,7 +973,6 @@ class KchatViewModel(
         }
     }
 
-    // --- Calls ---
     fun startCall(peer: PublicProfile, callType: String) {
         val myName = userAccount.value?.username?.ifBlank { "Caller" } ?: "Caller"
         viewModelScope.launch {
@@ -751,7 +1008,6 @@ class KchatViewModel(
         }
     }
 
-    // --- Stories & Channels ---
     fun createTextStory(
         text: String,
         bgColor: Long,
@@ -808,7 +1064,7 @@ class KchatViewModel(
                 text = caption.ifBlank { "Photo status" },
                 mediaData = mediaData,
                 caption = caption.ifBlank { null },
-                backgroundColor = 0xFF000000L,
+                backgroundColor = 0xFF070B14L,
                 fontStyle = "sans",
                 textAlign = "center",
                 bold = false,
@@ -881,7 +1137,6 @@ class KchatViewModel(
         }
     }
 
-    // --- KCHAT AI Assistant, Inline @KCHAT AI & Wallpaper AI ---
     fun selectAiConversation(conversationId: String?) {
         _activeAiConversationId.value = conversationId
     }
@@ -889,6 +1144,7 @@ class KchatViewModel(
     fun startNewAiConversation() {
         _activeAiConversationId.value = null
         _aiStreamingText.value = ""
+        _aiImageState.value = null
     }
 
     fun sendAiAssistantPrompt(promptText: String) {
@@ -936,6 +1192,22 @@ class KchatViewModel(
             } finally {
                 _aiBusy.value = false
                 _aiStreamingText.value = ""
+            }
+        }
+    }
+
+    fun generateAiImage(prompt: String) {
+        val clean = prompt.trim()
+        if (clean.isEmpty()) return
+        _aiImageState.value = UiState.Loading
+        viewModelScope.launch {
+            try {
+                val bmp = aiService.generateImage(clean)
+                _aiImageState.value = UiState.Success(bmp)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _aiImageState.value = UiState.Error(e.localizedMessage ?: "Image generation failed")
             }
         }
     }

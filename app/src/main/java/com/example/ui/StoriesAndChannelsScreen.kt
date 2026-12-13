@@ -17,10 +17,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -39,11 +41,15 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -65,11 +71,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -78,6 +86,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.R
 import com.example.data.CallRecord
 import com.example.data.ChannelItem
 import com.example.data.ChatGroup
@@ -102,12 +111,21 @@ fun StoriesAndChannelsTab(
     onToggleFollowChannel: (ChannelItem) -> Unit
 ) {
     val palette = LocalKchatPalette.current
+    var showStoryMenu by remember { mutableStateOf(false) }
+
     val myStories = remember(stories, currentUserId) { stories.filter { it.authorId == currentUserId } }
     val othersStories = remember(stories, currentUserId, searchQuery) {
         stories.filter {
             it.authorId != currentUserId &&
-                (searchQuery.isBlank() || it.authorName.contains(searchQuery, ignoreCase = true))
+                (searchQuery.isBlank() || it.authorName.contains(searchQuery, ignoreCase = true) ||
+                    it.text.contains(searchQuery, ignoreCase = true))
         }
+    }
+    val featuredPhotoStory = remember(stories) {
+        stories.firstOrNull { it.storyType == "image" && !it.mediaData.isNullOrBlank() }
+    }
+    val distinctAuthors = remember(othersStories) {
+        othersStories.distinctBy { it.authorId }
     }
     val filteredChannels = remember(channels, searchQuery) {
         channels.filter {
@@ -115,166 +133,452 @@ fun StoriesAndChannelsTab(
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 88.dp)
+    Column(
+        modifier = Modifier.fillMaxSize()
     ) {
-        // My Status Header Row
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        if (myStories.isNotEmpty()) onOpenMyStatus() else onOpenTextStoryComposer()
-                    }
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(54.dp)
-                        .border(
-                            width = 2.dp,
-                            color = if (myStories.isNotEmpty()) palette.accent else palette.border,
-                            shape = CircleShape
-                        )
-                        .padding(3.dp)
+        // Mockup Stories Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.panel.copy(alpha = 0.78f))
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Stories",
+                style = MaterialTheme.typography.headlineMedium,
+                color = palette.text,
+                fontWeight = FontWeight.Bold
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onOpenPhotoStoryComposer,
+                    modifier = Modifier.testTag("photo_story_button")
                 ) {
-                    KchatAvatar(
-                        name = myProfile?.username ?: "Me",
-                        photoData = myProfile?.photoData,
-                        size = 48.dp
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("My status", style = MaterialTheme.typography.titleMedium, color = palette.text)
-                    Text(
-                        text = if (myStories.isEmpty()) "Tap to add a status update" else "${myStories.size} active updates",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.muted
-                    )
-                }
-                IconButton(onClick = onOpenTextStoryComposer, modifier = Modifier.testTag("text_story_button")) {
-                    Icon(Icons.Default.Edit, contentDescription = "New Text Story", tint = palette.accent)
-                }
-                IconButton(onClick = onOpenPhotoStoryComposer, modifier = Modifier.testTag("photo_story_button")) {
                     Icon(Icons.Default.CameraAlt, contentDescription = "New Photo Story", tint = palette.accent)
                 }
-                IconButton(onClick = onOpenStoryPrivacy, modifier = Modifier.testTag("story_privacy_button")) {
-                    Icon(Icons.Default.Lock, contentDescription = "Status Privacy", tint = palette.muted)
+                IconButton(
+                    onClick = onOpenTextStoryComposer,
+                    modifier = Modifier.testTag("text_story_button")
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = "New Text Story", tint = palette.text)
+                }
+                Box {
+                    IconButton(
+                        onClick = { showStoryMenu = true },
+                        modifier = Modifier.testTag("story_privacy_button")
+                    ) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "Story Options", tint = palette.text)
+                    }
+                    DropdownMenu(expanded = showStoryMenu, onDismissRequest = { showStoryMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("My Status (${myStories.size})") },
+                            onClick = { showStoryMenu = false; onOpenMyStatus() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Status Privacy") },
+                            leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                            onClick = { showStoryMenu = false; onOpenStoryPrivacy() }
+                        )
+                    }
                 }
             }
-            HorizontalDivider(color = palette.border)
         }
 
-        // Recent Updates
-        item {
-            Text(
-                text = "Recent updates",
-                style = MaterialTheme.typography.labelLarge,
-                color = palette.muted,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-            )
-        }
-
-        if (othersStories.isEmpty()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Horizontal Story Rings Carousel
             item {
-                Text(
-                    text = "No recent contact statuses yet.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.muted,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.panel.copy(alpha = 0.60f))
+                        .padding(bottom = 14.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    item {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clickable {
+                                    if (myStories.isNotEmpty()) onOpenMyStatus() else onOpenPhotoStoryComposer()
+                                }
+                                .testTag("add_story_ring")
+                        ) {
+                            Box(modifier = Modifier.size(64.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .border(
+                                            width = 2.dp,
+                                            color = if (myStories.isNotEmpty()) palette.onlineGreen else palette.border,
+                                            shape = CircleShape
+                                        )
+                                        .padding(3.dp)
+                                ) {
+                                    KchatAvatar(
+                                        name = myProfile?.username ?: "Me",
+                                        photoData = myProfile?.photoData,
+                                        size = 58.dp
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .align(Alignment.BottomEnd)
+                                        .offset(x = 1.dp, y = 1.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.primaryBlue)
+                                        .border(2.dp, palette.panel, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = "Add Story",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Add Story",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.text,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    items(distinctAuthors, key = { it.id }) { story ->
+                        val viewed = story.viewedBy.contains(currentUserId)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .width(66.dp)
+                                .clickable { onOpenStoryViewer(story) }
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .border(
+                                        width = 2.5.dp,
+                                        brush = if (viewed) {
+                                            Brush.linearGradient(listOf(palette.muted, palette.border))
+                                        } else {
+                                            Brush.linearGradient(listOf(palette.onlineGreen, palette.accent))
+                                        },
+                                        shape = CircleShape
+                                    )
+                                    .padding(3.dp)
+                            ) {
+                                KchatAvatar(
+                                    name = story.authorName,
+                                    photoData = story.authorPhotoData,
+                                    size = 58.dp
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = story.authorName.substringBefore(" "),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
             }
-        } else {
-            items(othersStories, key = { it.id }) { story ->
-                val viewed = story.viewedBy.contains(currentUserId)
+
+            // Featured Visual Story Card
+            item {
+                val bmp = remember(featuredPhotoStory?.mediaData) {
+                    decodeDataUriBitmap(featuredPhotoStory?.mediaData)
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .height(310.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .border(1.dp, palette.border, RoundedCornerShape(20.dp))
+                        .clickable {
+                            if (featuredPhotoStory != null) {
+                                onOpenStoryViewer(featuredPhotoStory)
+                            } else {
+                                onOpenPhotoStoryComposer()
+                            }
+                        }
+                ) {
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = featuredPhotoStory?.caption ?: "Featured story",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_story_skyline),
+                            contentDescription = "KCHAT Stories Showcase",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    // Gradient scrim for legibility
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color(0xBB070B14),
+                                        Color.Transparent,
+                                        Color(0xDD070B14)
+                                    )
+                                )
+                            )
+                    )
+
+                    // Top Author Header inside Story Card
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp)
+                            .align(Alignment.TopStart),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (featuredPhotoStory != null) {
+                            KchatAvatar(
+                                name = featuredPhotoStory.authorName,
+                                photoData = featuredPhotoStory.authorPhotoData,
+                                size = 38.dp
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.panel)
+                                    .border(1.dp, palette.accent, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                KchatLogoMark(size = 22.dp)
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = featuredPhotoStory?.authorName ?: "KCHAT Team",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.Verified,
+                                    contentDescription = "Verified",
+                                    tint = palette.primaryBlue,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            Text(
+                                text = featuredPhotoStory?.let { formatShortTime(it.createdAt) } ?: "Share a 24h status",
+                                color = Color.White.copy(alpha = 0.78f),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
+
+                    // Bottom Caption + View Count + Progress Bar
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomStart)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = if (featuredPhotoStory != null) {
+                                featuredPhotoStory.caption?.ifBlank { featuredPhotoStory.text } ?: featuredPhotoStory.text
+                            } else {
+                                "Welcome to KCHAT"
+                            },
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (featuredPhotoStory != null) {
+                                "Tap to view full story or send a private reply"
+                            } else {
+                                "Tap to post your own photo or text status!"
+                            },
+                            color = Color.White.copy(alpha = 0.85f),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Visibility,
+                                    contentDescription = "Views",
+                                    tint = Color.White.copy(alpha = 0.88f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "${featuredPhotoStory?.viewedBy?.size ?: stories.size}",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { if (featuredPhotoStory != null) 0.7f else 0.45f },
+                                color = palette.accent,
+                                trackColor = Color.White.copy(alpha = 0.25f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Recent Status Updates List
+            if (othersStories.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "Recent updates",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = palette.muted,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    )
+                }
+                items(othersStories, key = { it.id }) { story ->
+                    val viewed = story.viewedBy.contains(currentUserId)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.panel.copy(alpha = 0.78f))
+                            .border(1.dp, palette.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                            .clickable { onOpenStoryViewer(story) }
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .border(
+                                    width = 2.dp,
+                                    color = if (viewed) palette.muted else palette.accent,
+                                    shape = CircleShape
+                                )
+                                .padding(3.dp)
+                        ) {
+                            KchatAvatar(name = story.authorName, photoData = story.authorPhotoData, size = 44.dp)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(story.authorName, style = MaterialTheme.typography.titleMedium, color = palette.text)
+                            Text(
+                                text = if (story.storyType == "image") (story.caption ?: "Photo status") else story.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = formatShortTime(story.createdAt),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.muted
+                        )
+                    }
+                }
+            }
+
+            // Public Channels Section
+            item {
+                HorizontalDivider(color = palette.border, modifier = Modifier.padding(top = 4.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onOpenStoryViewer(story) }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .border(
-                                width = 2.5.dp,
-                                color = if (viewed) palette.muted else palette.accent,
-                                shape = CircleShape
-                            )
-                            .padding(3.dp)
-                    ) {
-                        KchatAvatar(name = story.authorName, photoData = story.authorPhotoData, size = 48.dp)
+                    Text("Channels", style = MaterialTheme.typography.titleMedium, color = palette.text)
+                    TextButton(onClick = onOpenCreateChannel, modifier = Modifier.testTag("create_channel_button")) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp), tint = palette.accent)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Create", color = palette.accent)
                     }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(story.authorName, style = MaterialTheme.typography.titleMedium, color = palette.text)
-                        Text(
-                            text = if (story.storyType == "image") (story.caption ?: "Photo status") else story.text,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Text(
-                        text = formatShortTime(story.createdAt),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.muted
-                    )
                 }
             }
-        }
 
-        // Public Channels Section
-        item {
-            HorizontalDivider(color = palette.border, modifier = Modifier.padding(top = 8.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Channels", style = MaterialTheme.typography.titleMedium, color = palette.text)
-                TextButton(onClick = onOpenCreateChannel, modifier = Modifier.testTag("create_channel_button")) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Create", color = palette.accent)
-                }
-            }
-        }
-
-        items(filteredChannels, key = { it.id }) { channel ->
-            val following = channel.followerUids.contains(currentUserId)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                KchatAvatar(name = channel.name, photoData = null, size = 46.dp, isGroup = true)
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(channel.name, style = MaterialTheme.typography.titleMedium, color = palette.text)
+            if (filteredChannels.isEmpty()) {
+                item {
                     Text(
-                        text = channel.lastUpdateText.ifBlank { channel.description },
+                        text = "No channels yet. Create one to share updates with followers.",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${channel.followerCount} followers",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.accent
+                        modifier = Modifier.padding(horizontal = 16.dp)
                     )
                 }
-                OutlinedButton(onClick = { onToggleFollowChannel(channel) }) {
-                    Text(if (following) "Following" else "Follow", color = if (following) palette.muted else palette.accent)
+            } else {
+                items(filteredChannels, key = { it.id }) { channel ->
+                    val following = channel.followerUids.contains(currentUserId)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.panel.copy(alpha = 0.78f))
+                            .border(1.dp, palette.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        KchatAvatar(name = channel.name, photoData = null, size = 46.dp, isGroup = true)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(channel.name, style = MaterialTheme.typography.titleMedium, color = palette.text)
+                            Text(
+                                text = channel.lastUpdateText.ifBlank { channel.description },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${channel.followerCount} followers",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.accent
+                            )
+                        }
+                        OutlinedButton(onClick = { onToggleFollowChannel(channel) }) {
+                            Text(if (following) "Following" else "Follow", color = if (following) palette.muted else palette.accent)
+                        }
+                    }
                 }
             }
         }
@@ -430,7 +734,7 @@ fun StoryViewerDialog(
                                 replyText = ""
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color(0xFF001419))
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White)
                     ) { Text("Send") }
                 }
             }
@@ -454,7 +758,7 @@ fun TextStoryComposerDialog(
     ) -> Unit
 ) {
     val palette = LocalKchatPalette.current
-    val bgPalette = listOf(0xFF063B46L, 0xFF1E1B4BL, 0xFF581C87L, 0xFF7C2D12L, 0xFF14532DL, 0xFF111827L)
+    val bgPalette = listOf(0xFF0B6CF5L, 0xFF1E1B4BL, 0xFF581C87L, 0xFF7C2D12L, 0xFF14532DL, 0xFF0C1322L)
     var text by remember { mutableStateOf("") }
     var bgColor by remember { mutableLongStateOf(bgPalette.first()) }
     var fontStyle by remember { mutableStateOf("sans") }
@@ -549,7 +853,7 @@ fun TextStoryComposerDialog(
                     }
                 },
                 enabled = text.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color(0xFF001419))
+                colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White)
             ) { Text("Publish") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
@@ -615,7 +919,7 @@ fun PhotoStoryComposerDialog(
                     onDismiss()
                 },
                 enabled = encodedPhoto != null,
-                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color(0xFF001419))
+                colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White)
             ) { Text("Publish") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
@@ -737,7 +1041,7 @@ fun CreateChannelDialog(
                     }
                 },
                 enabled = name.trim().length >= 2,
-                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color(0xFF001419))
+                colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White)
             ) { Text("Launch") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
@@ -763,7 +1067,7 @@ fun CallOverlayDialog(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF050B12))
+                .background(Color(0xFF070B14))
                 .padding(32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
@@ -794,12 +1098,12 @@ fun CallOverlayDialog(
             ) {
                 IconButton(
                     onClick = { muted = !muted },
-                    modifier = Modifier.size(56.dp).clip(CircleShape).background(if (muted) palette.accent else Color(0xFF1A2530))
+                    modifier = Modifier.size(56.dp).clip(CircleShape).background(if (muted) palette.primaryBlue else Color(0xFF131E33))
                 ) {
                     Icon(
                         imageVector = if (muted) Icons.Default.MicOff else Icons.Default.Mic,
                         contentDescription = "Mute microphone",
-                        tint = if (muted) Color.Black else Color.White
+                        tint = Color.White
                     )
                 }
                 IconButton(
@@ -810,12 +1114,12 @@ fun CallOverlayDialog(
                 }
                 IconButton(
                     onClick = { speaker = !speaker },
-                    modifier = Modifier.size(56.dp).clip(CircleShape).background(if (speaker) palette.accent else Color(0xFF1A2530))
+                    modifier = Modifier.size(56.dp).clip(CircleShape).background(if (speaker) palette.primaryBlue else Color(0xFF131E33))
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.VolumeUp,
                         contentDescription = "Toggle speaker",
-                        tint = if (speaker) Color.Black else Color.White
+                        tint = Color.White
                     )
                 }
             }
@@ -842,7 +1146,7 @@ fun GroupVoiceChatOverlayDialog(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF061124))
+                .background(Color(0xFF070B14))
                 .padding(28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
@@ -850,14 +1154,14 @@ fun GroupVoiceChatOverlayDialog(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
-                    color = Color(0xFF2563EB).copy(alpha = 0.25f)
+                    color = palette.primaryBlue.copy(alpha = 0.25f)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Default.RecordVoiceOver, contentDescription = null, tint = Color(0xFF60A5FA), modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.RecordVoiceOver, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
                         Text("KCHAT GROUP VOICE CHAT", color = Color(0xFF93C5FD), style = MaterialTheme.typography.labelLarge)
                     }
                 }
@@ -884,14 +1188,14 @@ fun GroupVoiceChatOverlayDialog(
                     modifier = Modifier
                         .size(132.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF2563EB).copy(alpha = 0.25f))
-                        .border(3.dp, Color(0xFF2563EB), CircleShape),
+                        .background(palette.primaryBlue.copy(alpha = 0.22f))
+                        .border(3.dp, palette.primaryBlue, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.Groups,
                         contentDescription = "Group Voice Chat",
-                        tint = Color(0xFF60A5FA),
+                        tint = palette.accent,
                         modifier = Modifier.size(64.dp)
                     )
                 }
@@ -910,7 +1214,7 @@ fun GroupVoiceChatOverlayDialog(
             ) {
                 IconButton(
                     onClick = { muted = !muted },
-                    modifier = Modifier.size(56.dp).clip(CircleShape).background(if (muted) Color(0xFF2563EB) else Color(0xFF1A2530))
+                    modifier = Modifier.size(56.dp).clip(CircleShape).background(if (muted) palette.primaryBlue else Color(0xFF131E33))
                 ) {
                     Icon(
                         imageVector = if (muted) Icons.Default.MicOff else Icons.Default.Mic,
@@ -926,7 +1230,7 @@ fun GroupVoiceChatOverlayDialog(
                 }
                 IconButton(
                     onClick = { speaker = !speaker },
-                    modifier = Modifier.size(56.dp).clip(CircleShape).background(if (speaker) Color(0xFF2563EB) else Color(0xFF1A2530))
+                    modifier = Modifier.size(56.dp).clip(CircleShape).background(if (speaker) palette.primaryBlue else Color(0xFF131E33))
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.VolumeUp,

@@ -15,6 +15,9 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.json.JSONObject
 
 class UnsentMessageReceiver : BroadcastReceiver() {
@@ -23,17 +26,33 @@ class UnsentMessageReceiver : BroadcastReceiver() {
     }
 }
 
+@Serializable
+data class QueuedOutgoingMessage(
+    val key: String,
+    val isGroup: Boolean,
+    val targetId: String,
+    val targetName: String,
+    val text: String,
+    val messageType: String = "text",
+    val mediaData: String? = null,
+    val mediaName: String? = null,
+    val disappearingSeconds: Long = 0L,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
 class PendingOutboxTracker(private val context: Context) {
 
     companion object {
         private const val PREFS = "kchat_unsent_outbox"
         private const val KEY_MAP = "pending_map_json"
+        private const val KEY_QUEUE = "pending_payload_queue_json"
         private const val CHANNEL_ID = "kchat_unsent_alerts"
         private const val NOTIF_ID = 4091
         private const val FIVE_MINUTES_MS = 5 * 60 * 1000L
     }
 
     private val prefs by lazy { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+    private val json = Json { ignoreUnknownKeys = true }
 
     fun isOnline(): Boolean {
         return try {
@@ -45,6 +64,23 @@ class PendingOutboxTracker(private val context: Context) {
             false
         }
     }
+
+    @Synchronized
+    fun enqueueOutgoing(message: QueuedOutgoingMessage) {
+        markPending(message.key, message.text.ifBlank { message.mediaName ?: message.messageType })
+        val queue = loadQueue().filter { it.key != message.key }.toMutableList()
+        // Keep media attachments inline up to 280 KB so persistent offline delivery succeeds cleanly
+        val safeItem = if ((message.mediaData?.length ?: 0) <= 280_000) {
+            message
+        } else {
+            message.copy(mediaData = null)
+        }
+        queue.add(safeItem)
+        saveQueue(queue.takeLast(50))
+    }
+
+    @Synchronized
+    fun getQueuedMessages(): List<QueuedOutgoingMessage> = loadQueue()
 
     @Synchronized
     fun markPending(messageKey: String, preview: String) {
@@ -68,6 +104,8 @@ class PendingOutboxTracker(private val context: Context) {
             map.remove(messageKey)
             saveMap(map)
         }
+        val queue = loadQueue().filter { it.key != messageKey }
+        saveQueue(queue)
         if (map.length() == 0) {
             cancelAlarm()
         }
@@ -197,5 +235,18 @@ class PendingOutboxTracker(private val context: Context) {
 
     private fun saveMap(obj: JSONObject) {
         prefs.edit().putString(KEY_MAP, obj.toString()).apply()
+    }
+
+    private fun loadQueue(): List<QueuedOutgoingMessage> {
+        val raw = prefs.getString(KEY_QUEUE, "[]") ?: "[]"
+        return try {
+            json.decodeFromString(raw)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveQueue(list: List<QueuedOutgoingMessage>) {
+        prefs.edit().putString(KEY_QUEUE, json.encodeToString(list)).apply()
     }
 }

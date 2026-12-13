@@ -40,7 +40,7 @@ service cloud.firestore {
         isValidString(data.username, 1, 40) &&
         isValidString(data.about, 0, 500) &&
         data.theme in ['dark', 'light'] &&
-        data.font in ['caveat', 'kalam', 'patrick', 'lora', 'playfair', 'pacifico'] &&
+        data.font in ['sans', 'caveat', 'kalam', 'patrick', 'lora', 'playfair', 'pacifico'] &&
         data.dndMode is bool &&
         data.storyExpiryHours is int && data.storyExpiryHours >= 1 && data.storyExpiryHours <= 168 &&
         isValidString(data.privacyLastSeen, 1, 30) &&
@@ -154,6 +154,7 @@ service cloud.firestore {
 
     function isValidChatGroup(data) {
       return isValidString(data.name, 2, 40) &&
+        (!('description' in data) || isValidString(data.description, 0, 300)) &&
         isValidString(data.creatorId, 1, 128) &&
         isBoundedStringList(data.memberUids, 5000) && data.memberUids.size() >= 1 &&
         isBoundedStringList(data.memberNames, 5000) &&
@@ -166,6 +167,19 @@ service cloud.firestore {
         (!('voiceChatStartedBy' in data) || isValidString(data.voiceChatStartedBy, 0, 60)) &&
         (!('voiceChatParticipantUids' in data) || isBoundedStringList(data.voiceChatParticipantUids, 5000)) &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPhoneHash(phoneHash) {
+      return phoneHash is string && phoneHash.matches('^[0-9a-f]{64}$');
+    }
+
+    function isValidPhoneIndex(data) {
+      return isValidString(data.ownerId, 1, 128) &&
+        isValidString(data.userId, 1, 128) &&
+        isValidString(data.username, 1, 40) &&
+        isValidString(data.about, 0, 500) &&
+        (!('photoData' in data) || isValidString(data.photoData, 0, 350000)) &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
@@ -509,7 +523,7 @@ service cloud.firestore {
                          'lastMessageText', 'lastMessageSenderName', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'name', 'creatorId', 'memberUids', 'memberNames',
+                         'name', 'description', 'creatorId', 'memberUids', 'memberNames',
                          'lastMessageText', 'lastMessageSenderName', 'pinnedMessageText',
                          'theme', 'wallpaper', 'voiceChatActive', 'voiceChatStartedBy',
                          'voiceChatParticipantUids', 'createdAt', 'updatedAt'
@@ -524,12 +538,12 @@ service cloud.firestore {
                        (
                          (request.auth.uid == existing().creatorId &&
                           incoming().diff(existing()).affectedKeys().hasOnly([
-                            'name', 'memberUids', 'memberNames', 'lastMessageText',
+                            'name', 'description', 'memberUids', 'memberNames', 'lastMessageText',
                             'lastMessageSenderName', 'pinnedMessageText', 'theme', 'wallpaper',
                             'voiceChatActive', 'voiceChatStartedBy', 'voiceChatParticipantUids', 'updatedAt'
                           ])) ||
                          incoming().diff(existing()).affectedKeys().hasOnly([
-                           'lastMessageText', 'lastMessageSenderName', 'pinnedMessageText',
+                           'name', 'description', 'lastMessageText', 'lastMessageSenderName', 'pinnedMessageText',
                            'voiceChatActive', 'voiceChatStartedBy', 'voiceChatParticipantUids',
                            'memberUids', 'memberNames', 'updatedAt'
                          ])
@@ -698,6 +712,28 @@ service cloud.firestore {
                          ])
                        );
       allow delete: if isSignedIn() && isValidId(channelId) && request.auth.uid == existing().creatorId;
+    }
+
+    // 8. Private SHA-256 Phone Index (get-only lookup, owner-only write, list denied)
+    match /phone_index/{phoneHash} {
+      allow get: if isSignedIn() && isValidPhoneHash(phoneHash);
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       isValidPhoneHash(phoneHash) &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['ownerId', 'userId', 'username', 'about', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerId', 'userId', 'username', 'about', 'photoData', 'updatedAt']) &&
+                       isValidPhoneIndex(incoming());
+      allow update: if isSignedIn() &&
+                       isValidPhoneHash(phoneHash) &&
+                       existing().ownerId == request.auth.uid &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().userId == existing().userId &&
+                       incoming().keys().hasAll(['ownerId', 'userId', 'username', 'about', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerId', 'userId', 'username', 'about', 'photoData', 'updatedAt']) &&
+                       isValidPhoneIndex(incoming());
+      allow delete: if isSignedIn() && isValidPhoneHash(phoneHash) && existing().ownerId == request.auth.uid;
     }
   }
 }

@@ -1,6 +1,9 @@
 package com.example.ui
 
+import android.content.Intent
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,9 +33,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,14 +62,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.AiConversation
 import com.example.data.AiMemory
 import com.example.data.AiMessage
+import com.example.data.UiState
 import com.example.ui.theme.LocalKchatPalette
 
 @Composable
@@ -72,9 +87,12 @@ fun KchatAiScreen(
     messages: List<AiMessage>,
     streamingText: String,
     isBusy: Boolean,
+    aiImageState: UiState<Bitmap>?,
     memories: List<AiMemory>,
     onBack: () -> Unit,
     onSendPrompt: (String) -> Unit,
+    onGenerateImage: (String) -> Unit,
+    onClearAiImage: () -> Unit,
     onSelectConversation: (String?) -> Unit,
     onNewChat: () -> Unit,
     onDeleteConversation: (String) -> Unit,
@@ -83,49 +101,65 @@ fun KchatAiScreen(
 ) {
     BackHandler(onBack = onBack)
 
+    val context = LocalContext.current
     val palette = LocalKchatPalette.current
     var prompt by remember { mutableStateOf("") }
     var showHistoryDialog by remember { mutableStateOf(false) }
     var showMemoriesDialog by remember { mutableStateOf(false) }
+    var showImagePromptDialog by remember { mutableStateOf(false) }
+    var imagePromptText by remember { mutableStateOf("Futuristic glowing cyberpunk city reflected in calm water") }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(messages.size, streamingText) {
+    LaunchedEffect(messages.size, streamingText, aiImageState) {
         val total = messages.size + if (streamingText.isNotBlank()) 1 else 0
         if (total > 0) listState.animateScrollToItem(total - 1)
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(palette.bg)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .imePadding()
-    ) {
-        // Header
-        Row(
+    KchatTechAmbientBackground {
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .background(palette.panel)
-                .padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .imePadding()
         ) {
+            // Header matching screenshot 5
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.panel.copy(alpha = 0.80f))
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
             IconButton(onClick = onBack, modifier = Modifier.testTag("ai_back_button")) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = palette.text)
             }
-            KchatAiOrb(size = 28.dp)
-            Spacer(modifier = Modifier.size(10.dp))
+            Image(
+                painter = painterResource(id = R.drawable.img_kchat_ai_robot),
+                contentDescription = "KCHAT AI Mascot",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .border(1.dp, palette.accent.copy(alpha = 0.5f), CircleShape)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "KCHAT AI",
                     style = MaterialTheme.typography.titleLarge,
-                    color = palette.accent,
+                    color = palette.text,
                     fontWeight = FontWeight.Bold
                 )
-                Text(
-                    text = if (memories.isEmpty()) "Assistant" else "${memories.size} saved memories",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.muted
-                )
+                if (memories.isNotEmpty()) {
+                    Text(
+                        text = "${memories.size} saved memories",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.accent
+                    )
+                }
+            }
+            IconButton(onClick = { showImagePromptDialog = true }, modifier = Modifier.testTag("ai_image_gen_button")) {
+                Icon(Icons.Default.Image, contentDescription = "Generate Image", tint = palette.accent)
             }
             IconButton(onClick = { showMemoriesDialog = true }, modifier = Modifier.testTag("ai_memories_button")) {
                 Icon(Icons.Default.Bookmark, contentDescription = "AI Memories", tint = palette.accent)
@@ -140,52 +174,96 @@ fun KchatAiScreen(
 
         HorizontalDivider(color = palette.border)
 
-        if (messages.isEmpty() && streamingText.isBlank()) {
-            val suggestions = listOf(
-                "Draft a warm check-in message for an old friend",
-                "Plan a relaxed 3-day weekend itinerary",
-                "Summarize top productivity habits in 5 bullets",
-                "Give me 5 creative status quote ideas",
-                "Explain how end-to-end messaging privacy works"
-            )
-            LazyColumn(
+        if (messages.isEmpty() && streamingText.isBlank() && aiImageState == null) {
+            // Welcome state matching screenshot 5
+            Column(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
             ) {
-                item {
-                    Spacer(modifier = Modifier.height(16.dp))
-                    KchatAiOrb(size = 76.dp)
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "How can I help today?",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = palette.text,
-                        fontWeight = FontWeight.Bold
+                Box(
+                    modifier = Modifier
+                        .size(168.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    palette.primaryBlue.copy(alpha = 0.32f),
+                                    palette.accent.copy(alpha = 0.12f),
+                                    Color.Transparent
+                                )
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.img_kchat_ai_robot),
+                        contentDescription = "KCHAT AI Robot",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(134.dp)
+                            .clip(CircleShape)
+                            .border(2.dp, palette.accent.copy(alpha = 0.45f), CircleShape)
                     )
-                    Text(
-                        text = "Your conversations and personal AI memories stay synced privately.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.muted
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
                 }
-                items(suggestions) { suggestion ->
-                    Surface(
-                        onClick = { onSendPrompt(suggestion) },
-                        shape = RoundedCornerShape(14.dp),
-                        color = palette.panel,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, palette.border),
-                        modifier = Modifier.fillMaxWidth()
+
+                Spacer(modifier = Modifier.height(18.dp))
+
+                Text(
+                    text = "Welcome to KCHAT AI",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = palette.text,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Let me solve the problem for u!",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.muted,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(26.dp))
+
+                // 2x2 Quick Prompt Cards matching screenshot 5
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = suggestion,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = palette.text,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                        AiQuickPromptCard(
+                            label = "Explain a topic",
+                            onClick = { onSendPrompt("Explain an interesting technology topic clearly with practical examples.") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        AiQuickPromptCard(
+                            label = "Write a message",
+                            onClick = { onSendPrompt("Help me write a warm, polite message to a friend.") },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AiQuickPromptCard(
+                            label = "Generate an image",
+                            onClick = { showImagePromptDialog = true },
+                            modifier = Modifier.weight(1f)
+                        )
+                        AiQuickPromptCard(
+                            label = "Answer a question",
+                            onClick = {
+                                prompt = "Help me answer: "
+                            },
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
@@ -208,12 +286,19 @@ fun KchatAiScreen(
                         Column(
                             modifier = Modifier
                                 .widthIn(max = 320.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(if (isUser) Color(0xFF063B46) else palette.panel2)
+                                .clip(
+                                    RoundedCornerShape(
+                                        topStart = 18.dp,
+                                        topEnd = 18.dp,
+                                        bottomStart = if (isUser) 18.dp else 4.dp,
+                                        bottomEnd = if (isUser) 4.dp else 18.dp
+                                    )
+                                )
+                                .background(if (isUser) palette.primaryBlue else palette.panel2)
                                 .border(
                                     1.dp,
-                                    if (isUser) palette.accent.copy(alpha = 0.4f) else palette.border,
-                                    RoundedCornerShape(16.dp)
+                                    if (isUser) palette.primaryBlue else palette.border,
+                                    RoundedCornerShape(18.dp)
                                 )
                                 .padding(12.dp)
                         ) {
@@ -241,9 +326,9 @@ fun KchatAiScreen(
                             Column(
                                 modifier = Modifier
                                     .widthIn(max = 320.dp)
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(RoundedCornerShape(18.dp))
                                     .background(palette.panel2)
-                                    .border(1.dp, palette.accent.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                                    .border(1.dp, palette.accent.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
                                     .padding(12.dp)
                             ) {
                                 Text(
@@ -270,26 +355,102 @@ fun KchatAiScreen(
                         }
                     }
                 }
+
+                if (aiImageState != null) {
+                    item {
+                        Surface(
+                            color = palette.panel2,
+                            shape = RoundedCornerShape(18.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, palette.primaryBlue.copy(alpha = 0.55f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "KCHAT AI Image Studio",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = palette.accent,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    IconButton(onClick = onClearAiImage, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Default.Close, contentDescription = "Dismiss image", tint = palette.muted, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                                when (aiImageState) {
+                                    is UiState.Loading -> Box(
+                                        modifier = Modifier.fillMaxWidth().height(160.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            CircularProgressIndicator(color = palette.accent)
+                                            Spacer(modifier = Modifier.height(8.dp))
+                                            Text("Creating image...", style = MaterialTheme.typography.bodySmall, color = palette.muted)
+                                        }
+                                    }
+                                    is UiState.Success -> {
+                                        Image(
+                                            bitmap = aiImageState.data.asImageBitmap(),
+                                            contentDescription = "Generated AI image",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(220.dp)
+                                                .clip(RoundedCornerShape(14.dp))
+                                        )
+                                        OutlinedButton(
+                                            onClick = { showImagePromptDialog = true },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text("Generate Another Image", color = palette.accent)
+                                        }
+                                    }
+                                    is UiState.Error -> {
+                                        Text(
+                                            text = aiImageState.message,
+                                            color = palette.danger,
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                        OutlinedButton(onClick = { showImagePromptDialog = true }) {
+                                            Text("Try Again", color = palette.accent)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        // Input Row
+        // Bottom Input Bar matching screenshot 5
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(palette.panel)
-                .padding(10.dp),
+                .background(palette.panel.copy(alpha = 0.84f))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             OutlinedTextField(
                 value = prompt,
                 onValueChange = { prompt = it },
-                placeholder = { Text("Ask KCHAT AI...", color = palette.muted) },
+                placeholder = { Text("Ask me anything...", color = palette.muted) },
+                leadingIcon = {
+                    IconButton(onClick = { showImagePromptDialog = true }) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = "AI Image Prompt", tint = palette.accent, modifier = Modifier.size(20.dp))
+                    }
+                },
                 maxLines = 4,
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(24.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = palette.accent,
+                    focusedBorderColor = palette.primaryBlue,
                     unfocusedBorderColor = palette.border,
                     focusedContainerColor = palette.panel2,
                     unfocusedContainerColor = palette.panel2,
@@ -312,12 +473,52 @@ fun KchatAiScreen(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .background(palette.accent)
+                    .background(palette.primaryBlue)
                     .testTag("ai_send_button")
             ) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send prompt", tint = Color(0xFF001419))
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send prompt", tint = Color.White)
             }
         }
+        }
+    }
+
+    if (showImagePromptDialog) {
+        AlertDialog(
+            onDismissRequest = { showImagePromptDialog = false },
+            title = { Text("Generate Image with KCHAT AI") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Describe the scene, style, or illustration you want KCHAT AI to generate.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.muted
+                    )
+                    OutlinedTextField(
+                        value = imagePromptText,
+                        onValueChange = { imagePromptText = it },
+                        label = { Text("Image prompt") },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val p = imagePromptText.trim()
+                        if (p.isNotEmpty()) {
+                            showImagePromptDialog = false
+                            onGenerateImage(p)
+                        }
+                    },
+                    enabled = imagePromptText.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White)
+                ) { Text("Generate") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImagePromptDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showHistoryDialog) {
@@ -338,7 +539,7 @@ fun KchatAiScreen(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(
-                                        if (convo.id == activeConversationId) palette.accent.copy(alpha = 0.18f)
+                                        if (convo.id == activeConversationId) palette.primaryBlue.copy(alpha = 0.22f)
                                         else palette.panel2
                                     )
                                     .clickable {
@@ -398,7 +599,7 @@ fun KchatAiScreen(
                                 newMem = ""
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color(0xFF001419)),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White),
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Save Memory") }
 
@@ -428,5 +629,41 @@ fun KchatAiScreen(
                 TextButton(onClick = { showMemoriesDialog = false }) { Text("Done") }
             }
         )
+    }
+}
+
+@Composable
+private fun AiQuickPromptCard(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalKchatPalette.current
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = palette.panel.copy(alpha = 0.78f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, palette.accent.copy(alpha = 0.35f)),
+        modifier = modifier.height(54.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.AutoAwesome,
+                contentDescription = null,
+                tint = Color(0xFFFACC15),
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = palette.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }

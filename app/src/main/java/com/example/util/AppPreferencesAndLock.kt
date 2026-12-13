@@ -35,6 +35,18 @@ class AppPreferencesStore(context: Context) {
         get() = prefs.getBoolean("enter_to_send", false)
         set(value) = prefs.edit().putBoolean("enter_to_send", value).apply()
 
+    var screenSecurityEnabled: Boolean
+        get() = prefs.getBoolean("screen_security_enabled", false)
+        set(value) = prefs.edit().putBoolean("screen_security_enabled", value).apply()
+
+    var adaptiveMediaEnabled: Boolean
+        get() = prefs.getBoolean("adaptive_media_enabled", true)
+        set(value) = prefs.edit().putBoolean("adaptive_media_enabled", value).apply()
+
+    var mutedGroupIds: Set<String>
+        get() = prefs.getStringSet("muted_group_ids", emptySet()).orEmpty().toSet()
+        set(value) = prefs.edit().putStringSet("muted_group_ids", value).apply()
+
     fun getSavedAccounts(): List<SavedAccountSummary> {
         val raw = prefs.getString("saved_accounts_json", "[]") ?: "[]"
         return try {
@@ -87,10 +99,11 @@ object AppIconManager {
 data class KchatLocalizedLabels(
     val code: String,
     val displayName: String,
-    val tabChat: String,
-    val tabGroup: String,
-    val tabCall: String,
+    val tabChats: String,
+    val tabCalls: String,
     val tabStories: String,
+    val tabContacts: String,
+    val tabSettings: String,
     val searchPlaceholder: String,
     val askAiTitle: String,
     val settingsTitle: String,
@@ -100,12 +113,12 @@ data class KchatLocalizedLabels(
 
 object KchatLocalization {
     val languages = listOf(
-        KchatLocalizedLabels("en", "English", "CHAT", "GROUP", "CALL", "STORIES", "Search chats, groups, people...", "Ask KCHAT AI", "Settings", "Welcome to KCHAT", "Continue to Sign In"),
-        KchatLocalizedLabels("sw", "Kiswahili", "GUMZO", "KUNDI", "SIMU", "HALI", "Tafuta gumzo, vikundi, watu...", "Uliza KCHAT AI", "Mipangilio", "Karibu KCHAT", "Endelea Kuingia"),
-        KchatLocalizedLabels("fr", "Français", "DISCUSSIONS", "GROUPES", "APPELS", "STATUTS", "Rechercher discussions, groupes...", "Demander à KCHAT AI", "Paramètres", "Bienvenue sur KCHAT", "Continuer vers la connexion"),
-        KchatLocalizedLabels("es", "Español", "CHATS", "GRUPOS", "LLAMADAS", "ESTADOS", "Buscar chats, grupos, personas...", "Preguntar a KCHAT AI", "Ajustes", "Bienvenido a KCHAT", "Continuar para iniciar sesión"),
-        KchatLocalizedLabels("ar", "العربية", "الدردشة", "المجموعات", "المكالمات", "الحالات", "ابحث في المحادثات والمجموعات...", "اسأل KCHAT AI", "الإعدادات", "مرحباً بك في KCHAT", "المتابعة لتسجيل الدخول"),
-        KchatLocalizedLabels("lg", "Luganda", "EMBOOZI", "EBIBINA", "AMASIMU", "EMBEERA", "Noonya emboozi, ebibina, abantu...", "Buuza KCHAT AI", "Enteekateeka", "Tukusanyukidde ku KCHAT", "Weyongereyo Okuyingira")
+        KchatLocalizedLabels("en", "English", "Chats", "Calls", "Stories", "Contacts", "Settings", "Search chats...", "KCHAT AI Assistant", "Settings", "Welcome to KCHAT", "Get Started"),
+        KchatLocalizedLabels("sw", "Kiswahili", "Gumzo", "Simu", "Hali", "Anwani", "Mipangilio", "Tafuta gumzo...", "Msaidizi wa KCHAT AI", "Mipangilio", "Karibu KCHAT", "Anza Sasa"),
+        KchatLocalizedLabels("fr", "Français", "Chats", "Appels", "Statuts", "Contacts", "Paramètres", "Rechercher...", "Assistant KCHAT AI", "Paramètres", "Bienvenue sur KCHAT", "Commencer"),
+        KchatLocalizedLabels("es", "Español", "Chats", "Llamadas", "Estados", "Contactos", "Ajustes", "Buscar chats...", "Asistente KCHAT AI", "Ajustes", "Bienvenido a KCHAT", "Comenzar"),
+        KchatLocalizedLabels("ar", "العربية", "الدردشات", "المكالمات", "الحالات", "جهات الاتصال", "الإعدادات", "ابحث في الدردشات...", "مساعد KCHAT AI", "الإعدادات", "مرحباً بك في KCHAT", "ابدأ الآن"),
+        KchatLocalizedLabels("lg", "Luganda", "Emboozi", "Amasimu", "Embeera", "Abantu", "Enteekateeka", "Noonya emboozi...", "Omuyambi KCHAT AI", "Enteekateeka", "Tukusanyukidde ku KCHAT", "Tandika")
     )
 
     fun forCode(code: String?): KchatLocalizedLabels =

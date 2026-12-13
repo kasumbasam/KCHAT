@@ -34,22 +34,37 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DataUsage
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -62,6 +77,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -79,30 +96,279 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.ChatGroup
 import com.example.data.ContactEntry
+import com.example.data.DeviceContactEntry
 import com.example.data.GroupMessage
 import com.example.data.PrivateChat
-import com.example.data.PrivateMessage
 import com.example.data.PublicProfile
 import com.example.data.UiState
 import com.example.data.UserAccount
 import com.example.ui.theme.KchatBubbleThemes
 import com.example.ui.theme.KchatFontOption
 import com.example.ui.theme.LocalKchatPalette
+import com.example.util.DeviceDriverSnapshot
+import com.example.util.KchatDriverCoordinator
+import com.example.util.NetworkAdapterState
 import com.example.util.SavedAccountSummary
 
-private enum class SettingsSection {
-    HUB, PROFILE, PRIVACY, CHAT_SETTINGS, CHAT_FOLDERS, SOUNDS, AUTOMATION, GENERAL, DEVICES, BACKUP, SECURITY
+enum class SettingsSection {
+    HUB, PROFILE, PRIVACY, CHAT_SETTINGS, CHAT_FOLDERS, SOUNDS, AUTOMATION, GENERAL, DEVICES, BACKUP, SYSTEM_DRIVERS, SECURITY
+}
+
+@Composable
+fun SettingsHubTabContent(
+    userAccount: UserAccount?,
+    myProfile: PublicProfile?,
+    onOpenSection: (SettingsSection) -> Unit,
+    onOpenMyQr: () -> Unit,
+    onAddAnotherAccount: () -> Unit,
+    onSignOut: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalKchatPalette.current
+    var showSearch by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    val primaryRows = remember {
+        listOf(
+            SettingsMenuRowData(SettingsSection.PROFILE, "Account", "Privacy, security, change number", Icons.Default.Person),
+            SettingsMenuRowData(SettingsSection.CHAT_SETTINGS, "Chats", "Theme, wallpapers, chat history", Icons.AutoMirrored.Filled.Chat),
+            SettingsMenuRowData(SettingsSection.SOUNDS, "Notifications", "Message, group & call tones", Icons.Default.Notifications),
+            SettingsMenuRowData(SettingsSection.BACKUP, "Storage and Data", "Network usage, backups & export", Icons.Default.DataUsage),
+            SettingsMenuRowData(SettingsSection.PRIVACY, "App Lock", "Lock KCHAT with PIN & privacy", Icons.Default.Lock),
+            SettingsMenuRowData(SettingsSection.GENERAL, "Language", "Language, app icon & browser", Icons.Default.Language),
+            SettingsMenuRowData(SettingsSection.SECURITY, "Help", "Recovery code, linked devices & FAQ", Icons.AutoMirrored.Filled.HelpOutline)
+        )
+    }
+
+    val extraRows = remember {
+        listOf(
+            SettingsMenuRowData(SettingsSection.SYSTEM_DRIVERS, "Network & Drivers", "Live adapters, outbox sync & hardware", Icons.Default.Router),
+            SettingsMenuRowData(SettingsSection.CHAT_FOLDERS, "Chat Folders", "Organize Work, Family & VIP tabs", Icons.AutoMirrored.Filled.List),
+            SettingsMenuRowData(SettingsSection.AUTOMATION, "Chat Automation (AI Bot)", "Auto-reply persona & targets", Icons.Default.SmartToy),
+            SettingsMenuRowData(SettingsSection.DEVICES, "Linked Devices", "Active Android & linked sessions", Icons.Default.Devices)
+        )
+    }
+
+    val filteredPrimary = remember(primaryRows, searchQuery) {
+        if (searchQuery.isBlank()) primaryRows
+        else primaryRows.filter {
+            it.title.contains(searchQuery, ignoreCase = true) ||
+                it.subtitle.contains(searchQuery, ignoreCase = true)
+        }
+    }
+    val filteredExtra = remember(extraRows, searchQuery) {
+        if (searchQuery.isBlank()) extraRows
+        else extraRows.filter {
+            it.title.contains(searchQuery, ignoreCase = true) ||
+                it.subtitle.contains(searchQuery, ignoreCase = true)
+        }
+    }
+
+    Column(
+        modifier = modifier.fillMaxSize()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.panel.copy(alpha = 0.78f))
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Settings",
+                style = MaterialTheme.typography.headlineMedium,
+                color = palette.text,
+                fontWeight = FontWeight.Bold
+            )
+            IconButton(
+                onClick = { showSearch = !showSearch; if (!showSearch) searchQuery = "" },
+                modifier = Modifier.testTag("settings_search_toggle")
+            ) {
+                Icon(Icons.Default.Search, contentDescription = "Search settings", tint = palette.text)
+            }
+        }
+
+        if (showSearch) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search settings...", color = palette.muted) },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = palette.primaryBlue,
+                    unfocusedBorderColor = palette.border,
+                    focusedContainerColor = palette.panel2,
+                    unfocusedContainerColor = palette.panel2,
+                    focusedTextColor = palette.text,
+                    unfocusedTextColor = palette.text
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.panel.copy(alpha = 0.78f))
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 24.dp)
+        ) {
+            item {
+                TechGlassCard(
+                    highlighted = true,
+                    onClick = { onOpenSection(SettingsSection.PROFILE) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        KchatAvatar(
+                            name = userAccount?.username ?: "Me",
+                            photoData = myProfile?.photoData,
+                            size = 58.dp,
+                            showOnlineDot = true,
+                            isOnline = true
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = userAccount?.username?.ifBlank { "KCHAT User" } ?: "KCHAT User",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = palette.text,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Online",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.onlineGreen,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenMyQr,
+                            modifier = Modifier.testTag("settings_qr_button")
+                        ) {
+                            Icon(Icons.Default.QrCode2, contentDescription = "My QR Code", tint = palette.accent)
+                        }
+                    }
+                }
+            }
+
+            items(filteredPrimary, key = { it.section.name }) { item ->
+                SettingsHubRowItem(data = item, onClick = { onOpenSection(item.section) })
+            }
+
+            if (filteredExtra.isNotEmpty()) {
+                item {
+                    HorizontalDivider(color = palette.border, modifier = Modifier.padding(vertical = 4.dp))
+                }
+                items(filteredExtra, key = { it.section.name }) { item ->
+                    SettingsHubRowItem(data = item, onClick = { onOpenSection(item.section) })
+                }
+            }
+
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = onAddAnotherAccount,
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().height(50.dp)
+                    ) {
+                        Icon(Icons.Default.AccountCircle, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Switch or Add Google Account", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = onSignOut,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("sign_out_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, tint = palette.danger)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Sign Out", color = palette.danger, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class SettingsMenuRowData(
+    val section: SettingsSection,
+    val title: String,
+    val subtitle: String,
+    val icon: ImageVector
+)
+
+@Composable
+private fun SettingsHubRowItem(
+    data: SettingsMenuRowData,
+    onClick: () -> Unit
+) {
+    val palette = LocalKchatPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Icon(
+            imageVector = data.icon,
+            contentDescription = null,
+            tint = if (data.section == SettingsSection.PRIVACY) palette.onlineGreen else palette.primaryBlue,
+            modifier = Modifier.size(24.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = data.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.text
+            )
+            Text(
+                text = data.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
 }
 
 @Composable
 fun ProfileSettingsScreen(
+    initialSection: SettingsSection = SettingsSection.HUB,
     userAccount: UserAccount?,
     myProfile: PublicProfile?,
     contacts: List<ContactEntry>,
@@ -111,6 +377,7 @@ fun ProfileSettingsScreen(
     currentUserId: String,
     generatedRecoveryCode: String?,
     appLockEnabled: Boolean,
+    screenSecurityEnabled: Boolean,
     enterToSend: Boolean,
     savedAccounts: List<SavedAccountSummary>,
     hasNotificationPermission: Boolean,
@@ -118,6 +385,7 @@ fun ProfileSettingsScreen(
     onUpdateProfile: (String, String, String, String?, Boolean) -> Unit,
     onUpdateUserPreferences: (Map<String, Any>, String?) -> Unit,
     onSetAppLock: (Boolean, String) -> Unit,
+    onSetScreenSecurity: (Boolean) -> Unit,
     onSetEnterToSend: (Boolean) -> Unit,
     onApplyAppIcon: (String) -> Unit,
     onOpenTestUrl: (String) -> Unit,
@@ -126,149 +394,99 @@ fun ProfileSettingsScreen(
     onGenerateRecoveryCode: () -> Unit,
     onClearRecoveryCode: () -> Unit,
     onUnblockContact: (ContactEntry) -> Unit,
+    onOpenMyQr: () -> Unit,
     onSignOut: () -> Unit,
-    onDeleteAccount: () -> Unit
+    onDeleteAccount: () -> Unit,
+    networkState: NetworkAdapterState = NetworkAdapterState(),
+    driverSnapshot: DeviceDriverSnapshot? = null,
+    pendingOutboxCount: Int = 0,
+    isFlushingOutbox: Boolean = false,
+    adaptiveMediaEnabled: Boolean = true,
+    onRefreshAndFlush: () -> Unit = {},
+    onSetAdaptiveMediaEnabled: (Boolean) -> Unit = {}
 ) {
     val palette = LocalKchatPalette.current
     val context = LocalContext.current
-    var section by remember { mutableStateOf(SettingsSection.HUB) }
+    var section by remember(initialSection) { mutableStateOf(initialSection) }
     var confirmDelete by remember { mutableStateOf(false) }
     var showSetPinDialog by remember { mutableStateOf(false) }
 
     BackHandler {
-        if (section != SettingsSection.HUB) {
+        if (section != SettingsSection.HUB && initialSection == SettingsSection.HUB) {
             section = SettingsSection.HUB
         } else {
             onBack()
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(palette.bg)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-    ) {
-        Row(
+    KchatTechAmbientBackground {
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .background(palette.panel)
-                .padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
         ) {
-            IconButton(
-                onClick = {
-                    if (section != SettingsSection.HUB) section = SettingsSection.HUB else onBack()
-                },
-                modifier = Modifier.testTag("settings_back_button")
-            ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = palette.text)
-            }
-            Text(
-                text = when (section) {
-                    SettingsSection.HUB -> "KCHAT Settings"
-                    SettingsSection.PROFILE -> "My Profile"
-                    SettingsSection.PRIVACY -> "Privacy & App Lock"
-                    SettingsSection.CHAT_SETTINGS -> "Chat Settings & Fonts"
-                    SettingsSection.CHAT_FOLDERS -> "Chat Folders"
-                    SettingsSection.SOUNDS -> "Sound & Voice Changer"
-                    SettingsSection.AUTOMATION -> "Chat Automation (AI Bot)"
-                    SettingsSection.GENERAL -> "General Settings"
-                    SettingsSection.DEVICES -> "Linked Devices"
-                    SettingsSection.BACKUP -> "Chats & Backups"
-                    SettingsSection.SECURITY -> "Account & Security"
-                },
-                style = MaterialTheme.typography.titleLarge,
-                color = palette.text,
-                fontWeight = FontWeight.Bold
-            )
-        }
-        HorizontalDivider(color = palette.border)
-
-        when (section) {
-            SettingsSection.HUB -> {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+            if (section != SettingsSection.HUB) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.panel.copy(alpha = 0.82f))
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    item {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(palette.panel)
-                                .clickable { section = SettingsSection.PROFILE }
-                                .padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            KchatAvatar(
-                                name = userAccount?.username ?: "Me",
-                                photoData = myProfile?.photoData,
-                                size = 60.dp,
-                                showOnlineDot = true,
-                                isOnline = true
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(userAccount?.username ?: "User", style = MaterialTheme.typography.titleLarge, color = palette.text)
-                                Text(userAccount?.about ?: "Current mood · Available", style = MaterialTheme.typography.bodyMedium, color = palette.muted)
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
+                    IconButton(
+                        onClick = {
+                            if (initialSection == SettingsSection.HUB) section = SettingsSection.HUB else onBack()
+                        },
+                        modifier = Modifier.testTag("settings_back_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = palette.text)
                     }
-
-                    val items = listOf(
-                        Triple(SettingsSection.PROFILE, "My Profile (Username & Number)", Icons.Default.Person),
-                        Triple(SettingsSection.PRIVACY, "Privacy & App Lock", Icons.Default.Lock),
-                        Triple(SettingsSection.CHAT_SETTINGS, "Chat Settings & Fonts", Icons.AutoMirrored.Filled.Chat),
-                        Triple(SettingsSection.CHAT_FOLDERS, "Chat Folders", Icons.AutoMirrored.Filled.List),
-                        Triple(SettingsSection.SOUNDS, "Sound, Voice Changer & Alerts", Icons.Default.GraphicEq),
-                        Triple(SettingsSection.AUTOMATION, "Chat Automation (AI Bot)", Icons.Default.SmartToy),
-                        Triple(SettingsSection.GENERAL, "General (Language, App Icon, Browser)", Icons.Default.Settings),
-                        Triple(SettingsSection.DEVICES, "Linked Devices", Icons.Default.Devices),
-                        Triple(SettingsSection.BACKUP, "Chats & Backups", Icons.Default.Backup),
-                        Triple(SettingsSection.SECURITY, "Account & Security", Icons.Default.Security)
+                    Text(
+                        text = when (section) {
+                            SettingsSection.HUB -> "Settings"
+                            SettingsSection.PROFILE -> "Account & Profile"
+                            SettingsSection.PRIVACY -> "App Lock & Privacy"
+                            SettingsSection.CHAT_SETTINGS -> "Chat Settings & Fonts"
+                            SettingsSection.CHAT_FOLDERS -> "Chat Folders"
+                            SettingsSection.SOUNDS -> "Notifications & Voice FX"
+                            SettingsSection.AUTOMATION -> "Chat Automation (AI Bot)"
+                            SettingsSection.GENERAL -> "Language & General"
+                            SettingsSection.DEVICES -> "Linked Devices"
+                            SettingsSection.BACKUP -> "Storage, Data & Backups"
+                            SettingsSection.SYSTEM_DRIVERS -> "Network Adapters & Drivers"
+                            SettingsSection.SECURITY -> "Help & Account Security"
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                        color = palette.text,
+                        fontWeight = FontWeight.Bold
                     )
-                    items(items) { (target, title, icon) ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(palette.panel)
-                                .clickable { section = target }
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            Icon(icon, contentDescription = null, tint = palette.accent)
-                            Text(title, style = MaterialTheme.typography.titleMedium, color = palette.text)
-                        }
-                    }
-
-                    item {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Button(
-                            onClick = onAddAnotherAccount,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB), contentColor = Color.White),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.AccountCircle, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Add Another Account in App")
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedButton(
-                            onClick = onSignOut,
-                            modifier = Modifier.fillMaxWidth().testTag("sign_out_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, tint = palette.danger)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Sign Out", color = palette.danger)
-                        }
-                    }
                 }
+                HorizontalDivider(color = palette.border)
             }
+
+            when (section) {
+                SettingsSection.HUB -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(palette.panel.copy(alpha = 0.82f))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onBack, modifier = Modifier.testTag("settings_back_button")) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = palette.text)
+                        }
+                        Text("KCHAT Settings", style = MaterialTheme.typography.titleLarge, color = palette.text)
+                    }
+                    SettingsHubTabContent(
+                        userAccount = userAccount,
+                        myProfile = myProfile,
+                        onOpenSection = { section = it },
+                        onOpenMyQr = onOpenMyQr,
+                        onAddAnotherAccount = onAddAnotherAccount,
+                        onSignOut = onSignOut
+                    )
+                }
 
             SettingsSection.PROFILE -> {
                 var name by remember(userAccount?.username) { mutableStateOf(userAccount?.username.orEmpty()) }
@@ -324,22 +542,27 @@ fun ProfileSettingsScreen(
                     OutlinedTextField(
                         value = phone,
                         onValueChange = { if (it.length <= 30) phone = it },
-                        label = { Text("Phone Number (optional)") },
+                        label = { Text("Phone Number (for friend discovery)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Only a cryptographic hash of your phone number is indexed so friends with your number can find you on KCHAT.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.muted
                     )
 
                     Button(
                         onClick = { onUpdateProfile(name, about, phone, newPhotoData, clearPhoto) },
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color(0xFF001419)),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White),
                         modifier = Modifier.fillMaxWidth().testTag("save_profile_button")
-                    ) { Text("Save Profile") }
+                    ) { Text("Save Profile", fontWeight = FontWeight.Bold) }
                 }
             }
 
             SettingsSection.CHAT_SETTINGS -> {
                 val isLight = userAccount?.theme == "light"
-                val currentFont = userAccount?.font ?: "caveat"
+                val currentFont = userAccount?.font ?: "sans"
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -360,7 +583,7 @@ fun ProfileSettingsScreen(
                     ) {
                         Column {
                             Text("Light Theme", style = MaterialTheme.typography.titleMedium, color = palette.text)
-                            Text("Switch between Obsidian Dark and Crisp Light", style = MaterialTheme.typography.bodySmall, color = palette.muted)
+                            Text("Switch between Midnight Navy and Crisp Light", style = MaterialTheme.typography.bodySmall, color = palette.muted)
                         }
                         Switch(
                             checked = isLight,
@@ -380,8 +603,8 @@ fun ProfileSettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (selected) palette.accent.copy(alpha = 0.16f) else palette.panel)
-                                .border(1.dp, if (selected) palette.accent else palette.border, RoundedCornerShape(12.dp))
+                                .background(if (selected) palette.primaryBlue.copy(alpha = 0.18f) else palette.panel)
+                                .border(1.dp, if (selected) palette.primaryBlue else palette.border, RoundedCornerShape(12.dp))
                                 .clickable {
                                     onUpdateUserPreferences(mapOf("font" to opt.key), "Font set to ${opt.displayName}")
                                 }
@@ -396,7 +619,7 @@ fun ProfileSettingsScreen(
                                     color = palette.text
                                 )
                                 Text(
-                                    text = "The quick cyan orb chats cleanly.",
+                                    text = "The quick cyan wave chats cleanly.",
                                     style = MaterialTheme.typography.bodyMedium.copy(fontFamily = opt.fontFamily),
                                     color = palette.muted
                                 )
@@ -448,6 +671,13 @@ fun ProfileSettingsScreen(
                             )
                         }
                     }
+
+                    PrivacySwitchRow(
+                        title = "Screen Security (Block Screenshots)",
+                        subtitle = "Prevent screenshots and screen recording inside KCHAT",
+                        checked = screenSecurityEnabled,
+                        onCheckedChange = onSetScreenSecurity
+                    )
 
                     PrivacyAudienceRow(
                         label = "Who Can Send Messages",
@@ -559,7 +789,7 @@ fun ProfileSettingsScreen(
                                     newTag = ""
                                 }
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color(0xFF001419))
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White)
                         ) { Text("Add") }
                     }
                     lists.forEach { tag ->
@@ -645,7 +875,7 @@ fun ProfileSettingsScreen(
                         color = palette.text
                     )
                     Text(
-                        "Your messages stay synced in Firebase Firestore. You can also export a readable summary to any app.",
+                        "Your KCHAT messages, contacts, and settings sync securely in real time via Cloud Firestore.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.muted
                     )
@@ -667,10 +897,38 @@ fun ProfileSettingsScreen(
                             context.startActivity(Intent.createChooser(sendIntent, "Export KCHAT Summary"))
                             onUpdateUserPreferences(mapOf("lastBackupText" to "Exported on device"), "Backup exported")
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color(0xFF001419)),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White),
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Export Chat Summary") }
                 }
+            }
+
+            SettingsSection.SYSTEM_DRIVERS -> {
+                val resolvedSnapshot = driverSnapshot ?: remember(
+                    networkState,
+                    pendingOutboxCount,
+                    screenSecurityEnabled,
+                    appLockEnabled,
+                    adaptiveMediaEnabled
+                ) {
+                    KchatDriverCoordinator.inspectSystemDrivers(
+                        context = context,
+                        networkState = networkState,
+                        pendingOutboxCount = pendingOutboxCount,
+                        screenSecurityEnabled = screenSecurityEnabled,
+                        appLockEnabled = appLockEnabled,
+                        adaptiveMediaEnabled = adaptiveMediaEnabled
+                    )
+                }
+                SystemDriversScreenContent(
+                    networkState = networkState,
+                    driverSnapshot = resolvedSnapshot,
+                    pendingOutboxCount = pendingOutboxCount,
+                    isFlushingOutbox = isFlushingOutbox,
+                    adaptiveMediaEnabled = adaptiveMediaEnabled,
+                    onRefreshAndFlush = onRefreshAndFlush,
+                    onSetAdaptiveMediaEnabled = onSetAdaptiveMediaEnabled
+                )
             }
 
             SettingsSection.SECURITY -> {
@@ -682,7 +940,7 @@ fun ProfileSettingsScreen(
                     )
                     Button(
                         onClick = onGenerateRecoveryCode,
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color(0xFF001419)),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White),
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Generate Account Recovery Code") }
 
@@ -695,6 +953,7 @@ fun ProfileSettingsScreen(
                     }
                 }
             }
+        }
         }
     }
 
@@ -775,20 +1034,575 @@ private fun PrivacySwitchRow(title: String, subtitle: String, checked: Boolean, 
 }
 
 @Composable
+fun GroupInfoSheetDialog(
+    group: ChatGroup,
+    groupMessages: List<GroupMessage>,
+    isMuted: Boolean,
+    onDismiss: () -> Unit,
+    onStartVoiceChat: () -> Unit,
+    onOpenAddMembers: () -> Unit,
+    onOpenMessageSearch: () -> Unit,
+    onToggleMute: () -> Unit,
+    onOpenThemeModal: () -> Unit,
+    onUpdateGroupDetails: (name: String, description: String) -> Unit
+) {
+    val palette = LocalKchatPalette.current
+    var showEditDetails by remember { mutableStateOf(false) }
+    var showMediaSheet by remember { mutableStateOf(false) }
+    val mediaCount = remember(groupMessages) {
+        groupMessages.count { !it.mediaData.isNullOrBlank() || extractUrls(it.text).isNotEmpty() }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        BackHandler(onBack = onDismiss)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.bg)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+        ) {
+            // Top bar matching screenshot 6
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.panel)
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                IconButton(onClick = onDismiss, modifier = Modifier.testTag("group_info_back_button")) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = palette.text)
+                }
+                IconButton(onClick = { showEditDetails = true }) {
+                    Icon(Icons.Default.Edit, contentDescription = "Edit Group", tint = palette.accent)
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 28.dp)
+            ) {
+                // Hero Avatar + Name + Member Count + 4 Quick Action Circles
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(palette.panel)
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        KchatAvatar(
+                            name = group.name,
+                            photoData = null,
+                            size = 86.dp,
+                            isGroup = true
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = group.name,
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = palette.text,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "${group.memberUids.size} members",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.muted
+                        )
+                        Spacer(modifier = Modifier.height(18.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly
+                        ) {
+                            GroupQuickCircleAction(
+                                icon = Icons.Default.Call,
+                                label = "Audio",
+                                onClick = {
+                                    onDismiss()
+                                    onStartVoiceChat()
+                                }
+                            )
+                            GroupQuickCircleAction(
+                                icon = Icons.Default.Videocam,
+                                label = "Voice Room",
+                                onClick = {
+                                    onDismiss()
+                                    onStartVoiceChat()
+                                }
+                            )
+                            GroupQuickCircleAction(
+                                icon = Icons.Default.PersonAdd,
+                                label = "Add",
+                                onClick = {
+                                    onDismiss()
+                                    onOpenAddMembers()
+                                }
+                            )
+                            GroupQuickCircleAction(
+                                icon = Icons.Default.Search,
+                                label = "Search",
+                                onClick = {
+                                    onDismiss()
+                                    onOpenMessageSearch()
+                                }
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = palette.border)
+                }
+
+                // Group Description Row
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showEditDetails = true }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Group Description", style = MaterialTheme.typography.titleMedium, color = palette.text)
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = group.description.ifBlank { "Tap to add a group description" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.muted
+                            )
+                        }
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = palette.muted)
+                    }
+                    HorizontalDivider(color = palette.border)
+                }
+
+                // Media, Links & Docs
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showMediaSheet = true }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Icon(Icons.Default.Image, contentDescription = null, tint = palette.primaryBlue)
+                        Text("Media, Links & Docs", style = MaterialTheme.typography.titleMedium, color = palette.text, modifier = Modifier.weight(1f))
+                        Text("$mediaCount", style = MaterialTheme.typography.bodyMedium, color = palette.muted)
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = palette.muted)
+                    }
+                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
+                }
+
+                // Notifications Switch
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggleMute() }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Icon(Icons.Default.Notifications, contentDescription = null, tint = palette.primaryBlue)
+                        Text("Notifications", style = MaterialTheme.typography.titleMedium, color = palette.text, modifier = Modifier.weight(1f))
+                        Text(if (isMuted) "Muted" else "On", style = MaterialTheme.typography.bodySmall, color = palette.muted)
+                        Switch(checked = !isMuted, onCheckedChange = { onToggleMute() })
+                    }
+                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
+                }
+
+                // Chat Theme & Wallpaper Rows
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onDismiss()
+                                onOpenThemeModal()
+                            }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Icon(Icons.Default.Palette, contentDescription = null, tint = palette.primaryBlue)
+                        Text("Chat Theme", style = MaterialTheme.typography.titleMedium, color = palette.text, modifier = Modifier.weight(1f))
+                        Text(
+                            text = (group.theme ?: "default").replaceFirstChar { it.uppercase() },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.muted
+                        )
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = palette.muted)
+                    }
+                    HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onDismiss()
+                                onOpenThemeModal()
+                            }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Icon(Icons.Default.Wallpaper, contentDescription = null, tint = palette.primaryBlue)
+                        Text("Wallpaper", style = MaterialTheme.typography.titleMedium, color = palette.text, modifier = Modifier.weight(1f))
+                        Text(
+                            text = group.wallpaper?.ifBlank { "Default" }?.replaceFirstChar { it.uppercase() } ?: "Default",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.muted
+                        )
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = palette.muted)
+                    }
+                    HorizontalDivider(color = palette.border)
+                }
+
+                // Encryption Card
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Icon(Icons.Default.Lock, contentDescription = null, tint = palette.primaryBlue)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Encryption", style = MaterialTheme.typography.titleMedium, color = palette.text)
+                            Text(
+                                "Messages and calls are protected by KCHAT transport & App Check security.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.muted
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = palette.border)
+                }
+
+                // Voice Room CTA + Members
+                item {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                onDismiss()
+                                onStartVoiceChat()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().height(50.dp)
+                        ) {
+                            Icon(Icons.Default.RecordVoiceOver, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(if (group.voiceChatActive) "Join Live Voice Chat" else "Start Group Voice Chat", fontWeight = FontWeight.Bold)
+                        }
+                        Text(
+                            text = "Members (${group.memberNames.size} / 5,000)",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.text
+                        )
+                    }
+                }
+
+                items(group.memberNames) { memberName ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        KchatAvatar(name = memberName, photoData = null, size = 38.dp)
+                        Text(memberName, style = MaterialTheme.typography.bodyLarge, color = palette.text)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showEditDetails) {
+        var nameInput by remember(group.name) { mutableStateOf(group.name) }
+        var descInput by remember(group.description) { mutableStateOf(group.description) }
+        AlertDialog(
+            onDismissRequest = { showEditDetails = false },
+            title = { Text("Edit Group Info") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { if (it.length <= 40) nameInput = it },
+                        label = { Text("Group Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = descInput,
+                        onValueChange = { if (it.length <= 300) descInput = it },
+                        label = { Text("Group Description") },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (nameInput.trim().length >= 2) {
+                            onUpdateGroupDetails(nameInput.trim(), descInput.trim())
+                            showEditDetails = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White)
+                ) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { showEditDetails = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showMediaSheet) {
+        val shared = remember(groupMessages) {
+            groupMessages.filter { !it.mediaData.isNullOrBlank() || extractUrls(it.text).isNotEmpty() }
+        }
+        AlertDialog(
+            onDismissRequest = { showMediaSheet = false },
+            title = { Text("Media, Links & Docs (${shared.size})") },
+            text = {
+                if (shared.isEmpty()) {
+                    Text("No photos, files, or links shared in this group yet.", color = palette.muted)
+                } else {
+                    LazyColumn(modifier = Modifier.height(220.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(shared, key = { it.id }) { m ->
+                            Column(
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.panel2).padding(10.dp)
+                            ) {
+                                Text(m.senderName, style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                                Text(m.mediaName ?: m.text, style = MaterialTheme.typography.bodySmall, color = palette.text, maxLines = 2)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showMediaSheet = false }) { Text("Close") } }
+        )
+    }
+}
+
+@Composable
+private fun GroupQuickCircleAction(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    val palette = LocalKchatPalette.current
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.clickable(onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(palette.panel2)
+                .border(1.dp, palette.border, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = label, tint = palette.accent, modifier = Modifier.size(22.dp))
+        }
+        Text(label, style = MaterialTheme.typography.labelSmall, color = palette.muted)
+    }
+}
+
+@Composable
+fun QuickDialpadDialog(
+    currentUserId: String,
+    profiles: List<PublicProfile>,
+    matchedPhoneContacts: Map<String, PublicProfile>,
+    deviceContacts: List<DeviceContactEntry>,
+    onDismiss: () -> Unit,
+    onStartCall: (PublicProfile, String) -> Unit,
+    onInvitePhoneNumber: (String) -> Unit
+) {
+    val palette = LocalKchatPalette.current
+    var digits by remember { mutableStateOf("") }
+
+    val matchingProfiles = remember(profiles, digits, currentUserId) {
+        profiles.filter {
+            it.userId != currentUserId &&
+                (digits.isBlank() || it.username.contains(digits, ignoreCase = true))
+        }.take(4)
+    }
+
+    val matchedByPhone = remember(deviceContacts, matchedPhoneContacts, digits) {
+        if (digits.isBlank()) null
+        else {
+            val hitContact = deviceContacts.firstOrNull { c ->
+                c.phoneNumber.filter { it.isDigit() }.contains(digits)
+            }
+            hitContact?.let { matchedPhoneContacts[it.contactId] }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("KCHAT Dialpad") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.panel2,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = digits.ifBlank { "Enter phone or pick contact" },
+                            style = MaterialTheme.typography.titleLarge,
+                            color = if (digits.isBlank()) palette.muted else palette.text
+                        )
+                        if (digits.isNotEmpty()) {
+                            IconButton(onClick = { digits = digits.dropLast(1) }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.AutoMirrored.Filled.Backspace, contentDescription = "Delete digit", tint = palette.muted)
+                            }
+                        }
+                    }
+                }
+
+                if (matchedByPhone != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.primaryBlue.copy(alpha = 0.16f))
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("${matchedByPhone.username} is on KCHAT", color = palette.accent, style = MaterialTheme.typography.labelLarge)
+                        IconButton(onClick = { onDismiss(); onStartCall(matchedByPhone, "audio") }) {
+                            Icon(Icons.Default.Call, contentDescription = "Call", tint = palette.onlineGreen)
+                        }
+                    }
+                } else if (digits.isBlank() && matchingProfiles.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                        matchingProfiles.forEach { p ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(palette.panel2)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(p.username, style = MaterialTheme.typography.bodyMedium, color = palette.text)
+                                Row {
+                                    IconButton(onClick = { onDismiss(); onStartCall(p, "audio") }, modifier = Modifier.size(34.dp)) {
+                                        Icon(Icons.Default.Call, contentDescription = "Voice Call", tint = palette.onlineGreen, modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(onClick = { onDismiss(); onStartCall(p, "video") }, modifier = Modifier.size(34.dp)) {
+                                        Icon(Icons.Default.Videocam, contentDescription = "Video Call", tint = palette.accent, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val keypad = listOf(
+                    listOf("1", "2", "3"),
+                    listOf("4", "5", "6"),
+                    listOf("7", "8", "9"),
+                    listOf("+", "0", "#")
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    keypad.forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            row.forEach { d ->
+                                Surface(
+                                    onClick = { if (digits.length < 18) digits += d },
+                                    shape = CircleShape,
+                                    color = palette.panel2,
+                                    modifier = Modifier.size(54.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(d, style = MaterialTheme.typography.titleLarge, color = palette.text)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (matchedByPhone != null) {
+                Button(
+                    onClick = { onDismiss(); onStartCall(matchedByPhone, "audio") },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.onlineGreen, contentColor = Color.White)
+                ) { Text("Call") }
+            } else if (digits.length >= 4) {
+                Button(
+                    onClick = { onDismiss(); onInvitePhoneNumber(digits) },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White)
+                ) { Text("Invite via SMS") }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
+}
+
+@Composable
 fun NewChatPickerDialog(
     currentUserId: String,
     profiles: List<PublicProfile>,
+    matchedPhoneContacts: Map<String, PublicProfile> = emptyMap(),
+    deviceContacts: List<DeviceContactEntry> = emptyList(),
     onDismiss: () -> Unit,
-    onSelectProfile: (PublicProfile) -> Unit
+    onSelectProfile: (PublicProfile) -> Unit,
+    onInviteDeviceContact: (DeviceContactEntry) -> Unit = {}
 ) {
     val palette = LocalKchatPalette.current
     var query by remember { mutableStateOf("") }
-    val others = remember(profiles, currentUserId, query) {
+
+    val matchedEntries = remember(deviceContacts, matchedPhoneContacts, query) {
+        deviceContacts.mapNotNull { dc ->
+            val p = matchedPhoneContacts[dc.contactId] ?: return@mapNotNull null
+            if (p.userId == currentUserId) return@mapNotNull null
+            if (query.isNotBlank() && !dc.displayName.contains(query, true) && !p.username.contains(query, true)) {
+                return@mapNotNull null
+            }
+            dc to p
+        }
+    }
+
+    val matchedUids = remember(matchedEntries) { matchedEntries.map { it.second.userId }.toSet() }
+    val others = remember(profiles, matchedUids, currentUserId, query) {
         profiles.filter {
             it.userId != currentUserId &&
+                it.userId !in matchedUids &&
                 (query.isBlank() || it.username.contains(query, ignoreCase = true))
         }
     }
+
+    val inviteEntries = remember(deviceContacts, matchedPhoneContacts, query) {
+        deviceContacts.filter { dc ->
+            matchedPhoneContacts[dc.contactId] == null &&
+                (query.isBlank() || dc.displayName.contains(query, true) || dc.phoneNumber.contains(query))
+        }.take(12)
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Start New Chat") },
@@ -797,29 +1611,83 @@ fun NewChatPickerDialog(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Find KCHAT user...") },
+                    placeholder = { Text("Find KCHAT user or phone contact...") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (others.isEmpty()) {
-                    Text("No other signed-in KCHAT users found yet.", color = palette.muted)
+                if (matchedEntries.isEmpty() && others.isEmpty() && inviteEntries.isEmpty()) {
+                    Text("No other KCHAT users or phone contacts found yet.", color = palette.muted)
                 } else {
-                    LazyColumn(modifier = Modifier.height(240.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(others, key = { it.userId }) { p ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(palette.panel2)
-                                    .clickable { onSelectProfile(p); onDismiss() }
-                                    .padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                KchatAvatar(name = p.username, photoData = p.photoData, size = 40.dp, showOnlineDot = true, isOnline = p.onlineStatus)
-                                Column {
-                                    Text(p.username, color = palette.text, style = MaterialTheme.typography.titleSmall)
-                                    Text(p.about, color = palette.muted, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                    LazyColumn(modifier = Modifier.height(270.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (matchedEntries.isNotEmpty()) {
+                            item {
+                                Text("From Phone Contacts (On KCHAT)", style = MaterialTheme.typography.labelLarge, color = palette.accent)
+                            }
+                            items(matchedEntries, key = { "phone_${it.first.contactId}" }) { (dc, p) ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(palette.primaryBlue.copy(alpha = 0.14f))
+                                        .clickable { onSelectProfile(p); onDismiss() }
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    KchatAvatar(name = p.username, photoData = p.photoData, size = 40.dp, showOnlineDot = true, isOnline = p.onlineStatus)
+                                    Column {
+                                        Text(dc.displayName, color = palette.text, style = MaterialTheme.typography.titleSmall)
+                                        Text("@${p.username} · ${dc.phoneNumber}", color = palette.accent, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (others.isNotEmpty()) {
+                            item {
+                                Text("KCHAT Users", style = MaterialTheme.typography.labelLarge, color = palette.muted)
+                            }
+                            items(others, key = { it.userId }) { p ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(palette.panel2)
+                                        .clickable { onSelectProfile(p); onDismiss() }
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    KchatAvatar(name = p.username, photoData = p.photoData, size = 40.dp, showOnlineDot = true, isOnline = p.onlineStatus)
+                                    Column {
+                                        Text(p.username, color = palette.text, style = MaterialTheme.typography.titleSmall)
+                                        Text(p.about, color = palette.muted, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (inviteEntries.isNotEmpty()) {
+                            item {
+                                Text("Invite to KCHAT", style = MaterialTheme.typography.labelLarge, color = palette.muted)
+                            }
+                            items(inviteEntries, key = { "inv_${it.contactId}" }) { dc ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(palette.panel2)
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(dc.displayName, color = palette.text, style = MaterialTheme.typography.titleSmall)
+                                        Text(dc.phoneNumber, color = palette.muted, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    TextButton(onClick = { onInviteDeviceContact(dc) }) {
+                                        Text("Invite", color = palette.accent)
+                                    }
                                 }
                             }
                         }
@@ -881,7 +1749,7 @@ fun NewGroupDialog(
             Button(
                 onClick = { onCreateGroup(name, selected.toList()); onDismiss() },
                 enabled = name.trim().length >= 2,
-                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color(0xFF001419))
+                colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White)
             ) { Text("Create Group") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
@@ -995,7 +1863,7 @@ fun ChatThemeAndWallpaperDialog(
                     Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Bubbles") })
                     Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Wallpapers") })
                     if (!isGroup) {
-                        Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Use AI") })
+                        Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("AI Art") })
                     }
                 }
 
@@ -1007,7 +1875,7 @@ fun ChatThemeAndWallpaperDialog(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(if (chosenTheme == preset.key) palette.accent.copy(alpha = 0.18f) else palette.panel2)
+                                        .background(if (chosenTheme == preset.key) palette.primaryBlue.copy(alpha = 0.2f) else palette.panel2)
                                         .clickable { chosenTheme = preset.key }
                                         .padding(10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1055,10 +1923,10 @@ fun ChatThemeAndWallpaperDialog(
                             Button(
                                 onClick = { onGenerateAiWallpaper(aiPrompt) },
                                 enabled = wallpaperState !is UiState.Loading,
-                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color(0xFF001419)),
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White),
                                 modifier = Modifier.fillMaxWidth().testTag("generate_ai_wallpaper_button")
                             ) {
-                                Text(if (wallpaperState is UiState.Loading) "Generating..." else "Generate Wallpaper")
+                                Text(if (wallpaperState is UiState.Loading) "Generating..." else "Generate AI Wallpaper")
                             }
 
                             when (wallpaperState) {
@@ -1078,7 +1946,7 @@ fun ChatThemeAndWallpaperDialog(
                                             chosenWallpaper = "ai"
                                         },
                                         modifier = Modifier.fillMaxWidth()
-                                    ) { Text("Select Generated Wallpaper") }
+                                    ) { Text("Use Generated Wallpaper") }
                                 }
                                 is UiState.Error -> Text(wallpaperState.message, color = palette.danger, style = MaterialTheme.typography.bodySmall)
                                 null -> {}
@@ -1094,7 +1962,7 @@ fun ChatThemeAndWallpaperDialog(
                     onApplyTheme(chosenTheme, chosenWallpaper, customData)
                     onDismiss()
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color(0xFF001419))
+                colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White)
             ) { Text("Apply") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }

@@ -1,7 +1,7 @@
 {
   "firestore": [
     {
-      "database": "ai-studio-android-kchat-b6f2ec79-884d-42ea-a8b0-10a11ab57a0e",
+      "database": "ai-studio-android-kchat-a4bb7656-3c69-412f-8d95-2feb79342f1f",
       "rules": "firestore.rules"
     }
   ],
