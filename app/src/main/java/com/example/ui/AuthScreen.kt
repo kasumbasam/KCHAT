@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.auth.GoogleSignInButton
+import com.example.auth.PhoneSignInSection
 import com.example.ui.theme.LocalKchatPalette
 import com.example.util.SavedAccountSummary
 
@@ -380,6 +381,16 @@ fun AuthScreen(
                         "Continue as ${rememberedAccount.username.substringBefore(' ')}"
                     } else {
                         "Continue with Google"
+                    }
+                )
+
+                PhoneSignInSection(
+                    onAuthSuccess = {
+                        errorMessage = null
+                        onAuthSuccess()
+                    },
+                    onAuthError = { msg ->
+                        errorMessage = msg
                     }
                 )
 
