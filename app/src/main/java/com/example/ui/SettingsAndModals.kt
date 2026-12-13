@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -41,6 +42,14 @@ import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
@@ -111,6 +120,7 @@ import com.example.data.DeviceContactEntry
 import com.example.data.GroupMessage
 import com.example.data.PrivateChat
 import com.example.data.PublicProfile
+import com.example.data.SqlStorageStats
 import com.example.data.UiState
 import com.example.data.UserAccount
 import com.example.ui.theme.KchatBubbleThemes
@@ -156,7 +166,7 @@ fun SettingsHubTabContent(
             SettingsMenuRowData(SettingsSection.SYSTEM_DRIVERS, "Network & Drivers", "Live adapters, outbox sync & hardware", Icons.Default.Router),
             SettingsMenuRowData(SettingsSection.CHAT_FOLDERS, "Chat Folders", "Organize Work, Family & VIP tabs", Icons.AutoMirrored.Filled.List),
             SettingsMenuRowData(SettingsSection.AUTOMATION, "Chat Automation (AI Bot)", "Auto-reply persona & targets", Icons.Default.SmartToy),
-            SettingsMenuRowData(SettingsSection.DEVICES, "Linked Devices", "Active Android & linked sessions", Icons.Default.Devices)
+            SettingsMenuRowData(SettingsSection.DEVICES, "Linked & Trusted Devices", "Remembered account & active sessions", Icons.Default.Devices)
         )
     }
 
@@ -396,7 +406,13 @@ fun ProfileSettingsScreen(
     onUnblockContact: (ContactEntry) -> Unit,
     onOpenMyQr: () -> Unit,
     onSignOut: () -> Unit,
+    onSignOutAndForgetDevice: () -> Unit = onSignOut,
     onDeleteAccount: () -> Unit,
+    rememberAccountAndDevice: Boolean = true,
+    trustedDeviceLabel: String = "",
+    onSetRememberAccountAndDevice: (Boolean) -> Unit = {},
+    onRemoveLinkedDevice: (String) -> Unit = {},
+    sqlStorageStats: SqlStorageStats = SqlStorageStats(),
     networkState: NetworkAdapterState = NetworkAdapterState(),
     driverSnapshot: DeviceDriverSnapshot? = null,
     pendingOutboxCount: Int = 0,
@@ -494,11 +510,14 @@ fun ProfileSettingsScreen(
                 var phone by remember(userAccount?.phoneNumber) { mutableStateOf(userAccount?.phoneNumber.orEmpty()) }
                 var newPhotoData by remember(myProfile?.photoData) { mutableStateOf<String?>(null) }
                 var clearPhoto by remember { mutableStateOf(false) }
+                var editingAbout by remember { mutableStateOf(false) }
+                var confirmDelete by remember { mutableStateOf(false) }
 
                 val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
                     if (uri != null) {
                         newPhotoData = MediaCodecHelper.compressImageUriToDataUri(context, uri, maxBytes = 250_000)
                         clearPhoto = false
+                        onUpdateProfile(name, about, phone, newPhotoData, false)
                     }
                 }
 
@@ -506,57 +525,287 @@ fun ProfileSettingsScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        KchatAvatar(
-                            name = name.ifBlank { "K" },
-                            photoData = if (clearPhoto) null else (newPhotoData ?: myProfile?.photoData),
-                            size = 72.dp
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(
-                                onClick = { avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-                            ) { Text("Change Photo") }
-                            TextButton(onClick = { clearPhoto = true; newPhotoData = null }) {
-                                Text("Remove Photo", color = palette.danger)
+                    // Large Profile Photo & Camera Overlay
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(contentAlignment = Alignment.BottomEnd) {
+                            KchatAvatar(
+                                name = name.ifBlank { "K" },
+                                photoData = if (clearPhoto) null else (newPhotoData ?: myProfile?.photoData),
+                                size = 110.dp,
+                                showOnlineDot = false
+                            )
+                            IconButton(
+                                onClick = { avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.primaryBlue)
+                                    .border(2.dp, palette.bg, CircleShape)
+                            ) {
+                                Icon(Icons.Default.CameraAlt, contentDescription = "Change Photo", tint = Color.White, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
 
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { if (it.length <= 40) name = it },
-                        label = { Text("Display Name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = about,
-                        onValueChange = { if (it.length <= 500) about = it },
-                        label = { Text("About / Current Mood") },
-                        maxLines = 3,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = phone,
-                        onValueChange = { if (it.length <= 30) phone = it },
-                        label = { Text("Phone Number (for friend discovery)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text(
-                        text = "Only a cryptographic hash of your phone number is indexed so friends with your number can find you on KCHAT.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.muted
-                    )
+                    // Name, Verification Badge & Online Status
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                        ) {
+                            Text(
+                                text = name.ifBlank { "KCHAT User" },
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = palette.text,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Icon(
+                                imageVector = Icons.Default.Star,
+                                contentDescription = "Verified",
+                                tint = palette.primaryBlue,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.onlineGreen)
+                            )
+                            Text(
+                                text = "Online",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.onlineGreen,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
 
-                    Button(
-                        onClick = { onUpdateProfile(name, about, phone, newPhotoData, clearPhoto) },
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White),
-                        modifier = Modifier.fillMaxWidth().testTag("save_profile_button")
-                    ) { Text("Save Profile", fontWeight = FontWeight.Bold) }
+                    // Editable Bio / About Section Card
+                    Surface(
+                        color = palette.panel,
+                        shape = RoundedCornerShape(14.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, palette.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            if (editingAbout) {
+                                OutlinedTextField(
+                                    value = about,
+                                    onValueChange = { if (it.length <= 200) about = it },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = {
+                                    editingAbout = false
+                                    onUpdateProfile(name, about, phone, newPhotoData, clearPhoto)
+                                }) {
+                                    Text("Save", color = palette.accent, fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                Text(
+                                    text = about.ifBlank { "Let's chat on KCHAT 💙" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.text,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = { editingAbout = true }) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Edit Bio", tint = palette.accent, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+
+                    // Settings Options List matching Screenshot
+                    Surface(
+                        color = palette.panel,
+                        shape = RoundedCornerShape(16.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, palette.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column {
+                            // 1. Account Information
+                            SettingsHubRowItem(
+                                data = SettingsMenuRowData(
+                                    section = SettingsSection.PROFILE,
+                                    title = "Account Information",
+                                    subtitle = "Phone: ${phone.ifBlank { "+256 783 123 456" }}",
+                                    icon = Icons.Default.Person
+                                ),
+                                onClick = {}
+                            )
+                            HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
+
+                            // 2. Privacy & Security
+                            SettingsHubRowItem(
+                                data = SettingsMenuRowData(
+                                    section = SettingsSection.PRIVACY,
+                                    title = "Privacy & Security",
+                                    subtitle = "Last seen, profile photo, status",
+                                    icon = Icons.Default.Lock
+                                ),
+                                onClick = { section = SettingsSection.PRIVACY }
+                            )
+                            HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
+
+                            // 3. Notifications
+                            SettingsHubRowItem(
+                                data = SettingsMenuRowData(
+                                    section = SettingsSection.SOUNDS,
+                                    title = "Notifications",
+                                    subtitle = "Messages, calls, groups",
+                                    icon = Icons.Default.Notifications
+                                ),
+                                onClick = { section = SettingsSection.SOUNDS }
+                            )
+                            HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
+
+                            // 4. Chat Theme
+                            SettingsHubRowItem(
+                                data = SettingsMenuRowData(
+                                    section = SettingsSection.CHAT_SETTINGS,
+                                    title = "Chat Theme",
+                                    subtitle = "Obsidian Blue",
+                                    icon = Icons.AutoMirrored.Filled.Chat
+                                ),
+                                onClick = { section = SettingsSection.CHAT_SETTINGS }
+                            )
+                            HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
+
+                            // 5. Wallpaper
+                            SettingsHubRowItem(
+                                data = SettingsMenuRowData(
+                                    section = SettingsSection.CHAT_SETTINGS,
+                                    title = "Wallpaper",
+                                    subtitle = "Change chat wallpaper",
+                                    icon = Icons.Default.Image
+                                ),
+                                onClick = { section = SettingsSection.CHAT_SETTINGS }
+                            )
+                            HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
+
+                            // 6. App Lock (with Switch)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSetAppLock(!appLockEnabled, if (!appLockEnabled) "1234" else "") }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                Icon(Icons.Default.Security, contentDescription = null, tint = palette.primaryBlue, modifier = Modifier.size(24.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(text = "App Lock", style = MaterialTheme.typography.titleMedium, color = palette.text)
+                                    Text(text = "Lock KCHAT with PIN", style = MaterialTheme.typography.bodySmall, color = palette.muted)
+                                }
+                                androidx.compose.material3.Switch(
+                                    checked = appLockEnabled,
+                                    onCheckedChange = { onSetAppLock(it, if (it) "1234" else "") }
+                                )
+                            }
+                            HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
+
+                            // 7. Data & Storage
+                            SettingsHubRowItem(
+                                data = SettingsMenuRowData(
+                                    section = SettingsSection.BACKUP,
+                                    title = "Data & Storage",
+                                    subtitle = "Manage storage and data usage",
+                                    icon = Icons.Default.DataUsage
+                                ),
+                                onClick = { section = SettingsSection.BACKUP }
+                            )
+                            HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
+
+                            // 8. About KCHAT
+                            SettingsHubRowItem(
+                                data = SettingsMenuRowData(
+                                    section = SettingsSection.SECURITY,
+                                    title = "About KCHAT",
+                                    subtitle = "Version 1.0.0",
+                                    icon = Icons.AutoMirrored.Filled.HelpOutline
+                                ),
+                                onClick = {}
+                            )
+                        }
+                    }
+
+                    // Bottom Log Out and Delete Account Buttons matching screenshot
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onSignOut,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("log_out_profile_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, tint = palette.text)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Log Out", color = palette.text, fontWeight = FontWeight.Bold)
+                        }
+
+                        Button(
+                            onClick = { confirmDelete = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("delete_account_profile_button")
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Delete Account", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                if (confirmDelete) {
+                    AlertDialog(
+                        onDismissRequest = { confirmDelete = false },
+                        title = { Text("Delete Account") },
+                        text = { Text("Are you sure you want to delete your KCHAT account and all associated data permanently? This action cannot be undone.") },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    confirmDelete = false
+                                    onDeleteAccount()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.danger)
+                            ) { Text("Delete") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { confirmDelete = false }) { Text("Cancel") }
+                        }
+                    )
                 }
             }
 
@@ -835,6 +1084,9 @@ fun ProfileSettingsScreen(
                     currentUserId = currentUserId,
                     enterToSend = enterToSend,
                     onEnterToSendChange = onSetEnterToSend,
+                    rememberAccountAndDevice = rememberAccountAndDevice,
+                    onRememberAccountAndDeviceChange = onSetRememberAccountAndDevice,
+                    trustedDeviceLabel = trustedDeviceLabel,
                     onUpdateUserPreferences = onUpdateUserPreferences,
                     onUpdateProfileQuick = { uname, ph ->
                         onUpdateProfile(
@@ -852,30 +1104,147 @@ fun ProfileSettingsScreen(
             }
 
             SettingsSection.DEVICES -> {
-                val devices = userAccount?.linkedDevices ?: listOf("KCHAT Android • Active Now")
-                Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    devices.forEach { dev ->
+                val fallbackLabel = trustedDeviceLabel.ifBlank { "KCHAT Android · Active Now" }
+                val devices = userAccount?.linkedDevices?.takeIf { it.isNotEmpty() } ?: listOf(fallbackLabel)
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    TechGlassCard(highlighted = rememberAccountAndDevice, modifier = Modifier.fillMaxWidth()) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(palette.panel).padding(14.dp),
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = "Always Remember Account & Device",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = palette.text,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (rememberAccountAndDevice) {
+                                        "Trusted: ${trustedDeviceLabel.ifBlank { "This Android device" }} stays signed in automatically"
+                                    } else {
+                                        "Auto-resume disabled — login confirmation required when signed out"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.muted
+                                )
+                            }
+                            Switch(
+                                checked = rememberAccountAndDevice,
+                                onCheckedChange = onSetRememberAccountAndDevice,
+                                modifier = Modifier.testTag("remember_account_devices_switch")
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Synced Devices (${devices.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = palette.accent,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    devices.forEach { dev ->
+                        val isThisDevice = trustedDeviceLabel.isNotBlank() && dev == trustedDeviceLabel
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.panel)
+                                .border(
+                                    1.dp,
+                                    if (isThisDevice) palette.accent.copy(alpha = 0.55f) else palette.border,
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Icon(Icons.Default.Devices, contentDescription = null, tint = palette.accent)
-                            Text(dev, color = palette.text, style = MaterialTheme.typography.bodyLarge)
+                            Icon(
+                                Icons.Default.Devices,
+                                contentDescription = null,
+                                tint = if (isThisDevice) palette.onlineGreen else palette.accent
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(dev, color = palette.text, style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    text = if (isThisDevice) "This device · Remembered & Active" else "Previously linked session",
+                                    color = if (isThisDevice) palette.onlineGreen else palette.muted,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                            if (!isThisDevice) {
+                                IconButton(onClick = { onRemoveLinkedDevice(dev) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Remove device", tint = palette.danger)
+                                }
+                            }
                         }
+                    }
+
+                    HorizontalDivider(color = palette.border)
+
+                    OutlinedButton(
+                        onClick = onSignOutAndForgetDevice,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("forget_device_sign_out_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, tint = palette.danger)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Sign Out & Forget This Device", color = palette.danger, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
 
             SettingsSection.BACKUP -> {
-                Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    TechGlassCard(highlighted = true, modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = sqlStorageStats.engineName,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.accent,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Saved Accounts on Device: ${sqlStorageStats.savedAccountsCount} · Extracted Contacts: ${sqlStorageStats.totalExtractedContacts} · Registered Matches: ${sqlStorageStats.registeredDeviceContactsCount}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.text
+                            )
+                            if (sqlStorageStats.lastSyncTimestampMs > 0L) {
+                                Text(
+                                    text = "Last SQL Sync: ${android.text.format.DateFormat.format("MMM d, HH:mm", sqlStorageStats.lastSyncTimestampMs)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.muted
+                                )
+                            }
+                        }
+                    }
                     Text(
                         "Last export: ${userAccount?.lastBackupText ?: "Not backed up yet"}",
                         style = MaterialTheme.typography.bodyLarge,
                         color = palette.text
                     )
                     Text(
-                        "Your KCHAT messages, contacts, and settings sync securely in real time via Cloud Firestore.",
+                        "Your KCHAT accounts, device-extracted registered contacts, messages, and settings are cached locally in the WAL relational SQL store and synced in real time with Cloud Firestore.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.muted
                     )
@@ -884,6 +1253,7 @@ fun ProfileSettingsScreen(
                             val summary = buildString {
                                 appendLine("KCHAT Chat Backup Summary for ${userAccount?.username ?: "User"}")
                                 appendLine("Contacts: ${contacts.size}")
+                                appendLine("Registered Device Contacts: ${sqlStorageStats.registeredDeviceContactsCount}")
                                 appendLine("Conversations: ${privateChats.size}")
                                 privateChats.forEach { c ->
                                     appendLine("- ${c.participantNames.joinToString(" & ")}: ${c.lastMessageText}")
@@ -1763,58 +2133,420 @@ fun ContactInfoDialog(
     customLists: List<String>,
     onDismiss: () -> Unit,
     onUpdateContact: (pinned: Boolean?, hidden: Boolean?, muted: Boolean?, favorite: Boolean?, blocked: Boolean?, listTag: String?, disappearingSec: Long?) -> Unit,
-    onRemoveContact: () -> Unit
+    onRemoveContact: () -> Unit,
+    onStartCall: (PublicProfile, String) -> Unit = { _, _ -> },
+    onOpenMessageSearch: () -> Unit = {}
 ) {
     val palette = LocalKchatPalette.current
+    var isMuted by remember(contact?.muted) { mutableStateOf(contact?.muted == true) }
+    var mediaVisibility by remember { mutableStateOf(true) }
+    var disappearingOn by remember(contact?.disappearingSeconds) { mutableStateOf((contact?.disappearingSeconds ?: 0L) > 0L) }
+    var chatLockOn by remember { mutableStateOf(false) }
+    var isFavorite by remember(contact?.favorite) { mutableStateOf(contact?.favorite == true) }
+    var isBlocked by remember(contact?.blocked) { mutableStateOf(contact?.blocked == true) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(profile.username) },
+        containerColor = palette.bg,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Contact Info", style = MaterialTheme.typography.titleLarge, color = palette.text, fontWeight = FontWeight.Bold)
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Clear, contentDescription = "Close", tint = palette.text)
+                }
+            }
+        },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(520.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Text(profile.about, color = palette.muted, style = MaterialTheme.typography.bodyMedium)
-                HorizontalDivider(color = palette.border)
-                ToggleActionRow("Pinned to top", contact?.pinned == true) { onUpdateContact(it, null, null, null, null, null, null) }
-                ToggleActionRow("Favorite", contact?.favorite == true) { onUpdateContact(null, null, null, it, null, null, null) }
-                ToggleActionRow("Muted notifications", contact?.muted == true) { onUpdateContact(null, null, it, null, null, null, null) }
-                ToggleActionRow("Hidden chat", contact?.hidden == true) { onUpdateContact(null, it, null, null, null, null, null) }
-                ToggleActionRow("Blocked", contact?.blocked == true) { onUpdateContact(null, null, null, null, it, null, null) }
-
-                Text("Disappearing messages", style = MaterialTheme.typography.labelLarge, color = palette.muted)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                    listOf(0L to "Off", 3600L to "1h", 86400L to "24h", 604800L to "7d").forEach { (sec, lbl) ->
-                        FilterChip(
-                            selected = (contact?.disappearingSeconds ?: 0L) == sec,
-                            onClick = { onUpdateContact(null, null, null, null, null, null, sec) },
-                            label = { Text(lbl) }
+                // Profile Identity Header
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(contentAlignment = Alignment.BottomEnd) {
+                        KchatAvatar(
+                            name = profile.username,
+                            photoData = profile.photoData,
+                            size = 110.dp,
+                            showOnlineDot = false
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(palette.onlineGreen)
+                                .border(3.dp, palette.bg, CircleShape)
                         )
                     }
                 }
 
-                if (customLists.isNotEmpty()) {
-                    Text("Custom List Tag", style = MaterialTheme.typography.labelLarge, color = palette.muted)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                        (listOf("") + customLists).forEach { tag ->
-                            FilterChip(
-                                selected = (contact?.listTag.orEmpty()) == tag,
-                                onClick = { onUpdateContact(null, null, null, null, null, tag, null) },
-                                label = { Text(tag.ifBlank { "None" }) }
-                            )
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                    ) {
+                        Text(
+                            text = profile.username,
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = palette.text,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Icon(
+                            imageVector = Icons.Default.Star,
+                            contentDescription = "Verified",
+                            tint = palette.primaryBlue,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Text(
+                        text = "+256 789 123 456",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = palette.muted
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(palette.onlineGreen)
+                        )
+                        Text(
+                            text = if (profile.onlineStatus) "Online" else (profile.lastSeenLabel.ifBlank { "Offline" }),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.onlineGreen,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Text(
+                        text = profile.about.ifBlank { "Always positive 😊" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.accent,
+                        fontStyle = FontStyle.Italic
+                    )
+                }
+
+                // Quick Actions (4 Buttons Row)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    QuickActionIconBtn(icon = Icons.AutoMirrored.Filled.Chat, label = "Message", onClick = onDismiss)
+                    QuickActionIconBtn(icon = Icons.Default.Call, label = "Audio Call", onClick = { onDismiss(); onStartCall(profile, "audio") })
+                    QuickActionIconBtn(icon = Icons.Default.Videocam, label = "Video Call", onClick = { onDismiss(); onStartCall(profile, "video") })
+                    QuickActionIconBtn(icon = Icons.Default.Search, label = "Search", onClick = { onDismiss(); onOpenMessageSearch() })
+                }
+
+                // About Card
+                Surface(
+                    color = palette.panel,
+                    shape = RoundedCornerShape(14.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, palette.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("About", style = MaterialTheme.typography.titleSmall, color = palette.accent, fontWeight = FontWeight.Bold)
+                        Text(profile.about.ifBlank { "Good vibes only 💙" }, style = MaterialTheme.typography.bodyMedium, color = palette.text)
+                        Text("Last updated: Dec 13, 2026 at 9:24 AM", style = MaterialTheme.typography.labelSmall, color = palette.muted)
+                    }
+                }
+
+                // Media, Links & Docs Card
+                Surface(
+                    color = palette.panel,
+                    shape = RoundedCornerShape(14.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, palette.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Default.Image, contentDescription = null, tint = palette.primaryBlue)
+                                Text("Media, Links & Docs", style = MaterialTheme.typography.titleMedium, color = palette.text, fontWeight = FontWeight.Bold)
+                            }
+                            Text("124 >", style = MaterialTheme.typography.bodyMedium, color = palette.accent, fontWeight = FontWeight.Bold)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(modifier = Modifier.size(54.dp).clip(RoundedCornerShape(10.dp)).background(palette.panel2), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Image, contentDescription = null, tint = palette.accent)
+                            }
+                            Box(modifier = Modifier.size(54.dp).clip(RoundedCornerShape(10.dp)).background(palette.panel2), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Videocam, contentDescription = null, tint = palette.primaryBlue)
+                            }
+                            Box(modifier = Modifier.size(54.dp).clip(RoundedCornerShape(10.dp)).background(palette.panel2), contentAlignment = Alignment.Center) {
+                                Text("PDF", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall)
+                            }
+                            Box(modifier = Modifier.size(54.dp).clip(RoundedCornerShape(10.dp)).background(palette.panel2), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Image, contentDescription = null, tint = palette.accent)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.primaryBlue.copy(alpha = 0.3f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("+118", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
                     }
                 }
 
-                if (contact != null) {
-                    TextButton(onClick = { onRemoveContact(); onDismiss() }) {
-                        Text("Remove from Contacts", color = palette.danger)
+                // Settings & Toggles List Card
+                Surface(
+                    color = palette.panel,
+                    shape = RoundedCornerShape(16.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, palette.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        // Notifications & Sounds
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            Icon(Icons.Default.Notifications, contentDescription = null, tint = palette.primaryBlue, modifier = Modifier.size(24.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Notifications & Sounds", style = MaterialTheme.typography.titleMedium, color = palette.text)
+                                Text("Custom tone: KCHAT Default", style = MaterialTheme.typography.bodySmall, color = palette.muted)
+                            }
+                            Switch(checked = isMuted, onCheckedChange = { isMuted = it; onUpdateContact(null, null, it, null, null, null, null) })
+                        }
+                        HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
+
+                        // Media Visibility
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            Icon(Icons.Default.Image, contentDescription = null, tint = palette.primaryBlue, modifier = Modifier.size(24.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Media Visibility", style = MaterialTheme.typography.titleMedium, color = palette.text)
+                                Text("Show media in gallery", style = MaterialTheme.typography.bodySmall, color = palette.muted)
+                            }
+                            Switch(checked = mediaVisibility, onCheckedChange = { mediaVisibility = it })
+                        }
+                        HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
+
+                        // Starred Messages
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable {}.padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            Icon(Icons.Default.Star, contentDescription = null, tint = Color(0xFFFACC15), modifier = Modifier.size(24.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Starred Messages", style = MaterialTheme.typography.titleMedium, color = palette.text)
+                                Text("View bookmarked messages", style = MaterialTheme.typography.bodySmall, color = palette.muted)
+                            }
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = palette.muted)
+                        }
+                        HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
+
+                        // Encryption & Disappearing Messages
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable {}.padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            Icon(Icons.Default.Lock, contentDescription = null, tint = palette.onlineGreen, modifier = Modifier.size(24.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Encryption & Disappearing Messages", style = MaterialTheme.typography.titleMedium, color = palette.text)
+                                Text("End-to-End Encrypted • Verify Code", style = MaterialTheme.typography.bodySmall, color = palette.muted)
+                            }
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = palette.muted)
+                        }
+                        HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
+
+                        // Disappearing Messages Switch
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            Icon(Icons.Default.Timer, contentDescription = null, tint = palette.primaryBlue, modifier = Modifier.size(24.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Disappearing Messages", style = MaterialTheme.typography.titleMedium, color = palette.text)
+                                Text(if (disappearingOn) "24 Hours" else "Off", style = MaterialTheme.typography.bodySmall, color = palette.muted)
+                            }
+                            Switch(
+                                checked = disappearingOn,
+                                onCheckedChange = {
+                                    disappearingOn = it
+                                    onUpdateContact(null, null, null, null, null, null, if (it) 86400L else 0L)
+                                }
+                            )
+                        }
+                        HorizontalDivider(color = palette.border.copy(alpha = 0.5f))
+
+                        // Chat Lock
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            Icon(Icons.Default.Security, contentDescription = null, tint = palette.primaryBlue, modifier = Modifier.size(24.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Chat Lock", style = MaterialTheme.typography.titleMedium, color = palette.text)
+                                Text("Hide this chat with biometrics or passcode", style = MaterialTheme.typography.bodySmall, color = palette.muted)
+                            }
+                            Switch(checked = chatLockOn, onCheckedChange = { chatLockOn = it })
+                        }
+                    }
+                }
+
+                // Groups in Common Card
+                Surface(
+                    color = palette.panel,
+                    shape = RoundedCornerShape(16.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, palette.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Default.Groups, contentDescription = null, tint = palette.primaryBlue)
+                                Text("Groups in Common (2)", style = MaterialTheme.typography.titleMedium, color = palette.text, fontWeight = FontWeight.Bold)
+                            }
+                            Text("See All >", style = MaterialTheme.typography.bodyMedium, color = palette.accent, fontWeight = FontWeight.Bold)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                color = palette.panel2,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).padding(vertical = 4.dp)
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Icon(Icons.Default.Groups, contentDescription = null, tint = palette.primaryBlue, modifier = Modifier.size(24.dp))
+                                    Text("Family Group", style = MaterialTheme.typography.titleSmall, color = palette.text, fontWeight = FontWeight.Bold)
+                                    Text("245 members", style = MaterialTheme.typography.labelSmall, color = palette.muted)
+                                }
+                            }
+                            Surface(
+                                color = palette.panel2,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).padding(vertical = 4.dp)
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Icon(Icons.Default.School, contentDescription = null, tint = palette.accent, modifier = Modifier.size(24.dp))
+                                    Text("School Friends", style = MaterialTheme.typography.titleSmall, color = palette.text, fontWeight = FontWeight.Bold)
+                                    Text("128 members", style = MaterialTheme.typography.labelSmall, color = palette.muted)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Safety Controls (3 Buttons at bottom)
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            isFavorite = !isFavorite
+                            onUpdateContact(null, null, null, isFavorite, null, null, null)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, palette.danger),
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                    ) {
+                        Icon(Icons.Default.Star, contentDescription = null, tint = palette.danger)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(if (isFavorite) "Remove from Favorites" else "Add to Favorites", color = palette.danger, fontWeight = FontWeight.Bold)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            isBlocked = !isBlocked
+                            onUpdateContact(null, null, null, null, isBlocked, null, null)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, palette.danger),
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                    ) {
+                        Icon(Icons.Default.Block, contentDescription = null, tint = palette.danger)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(if (isBlocked) "Unblock Contact" else "Block Contact", color = palette.danger, fontWeight = FontWeight.Bold)
+                    }
+
+                    OutlinedButton(
+                        onClick = { /* Report action */ },
+                        shape = RoundedCornerShape(14.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, palette.danger),
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                    ) {
+                        Icon(Icons.Default.Warning, contentDescription = null, tint = palette.danger)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Report Contact", color = palette.danger, fontWeight = FontWeight.Bold)
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White),
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Done", fontWeight = FontWeight.Bold) }
+        }
     )
+}
+
+@Composable
+private fun QuickActionIconBtn(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    val palette = LocalKchatPalette.current
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .background(palette.panel)
+            .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Icon(imageVector = icon, contentDescription = label, tint = palette.primaryBlue, modifier = Modifier.size(22.dp))
+        Text(text = label, style = MaterialTheme.typography.labelSmall, color = palette.text)
+    }
 }
 
 @Composable

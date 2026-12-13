@@ -67,12 +67,17 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
 fun attemptAutoSignIn(
     context: Context,
     credentialManager: CredentialManager = CredentialManager.create(context),
+    rememberAccountAndDevice: Boolean = true,
     onAuthSuccess: () -> Unit,
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope
 ) {
     if (Firebase.auth.currentUser != null) {
         onAuthSuccess()
+        return
+    }
+    if (!rememberAccountAndDevice) {
+        onUnauthenticated()
         return
     }
     val activity = context.findActivity() ?: run {
@@ -193,9 +198,29 @@ fun onAddAnotherAccountClicked(
     }
 }
 
+fun forgetSavedCredentialState(
+    context: Context,
+    scope: CoroutineScope,
+    onComplete: () -> Unit = {}
+) {
+    val credentialManager = CredentialManager.create(context)
+    scope.launch {
+        withContext(NonCancellable) {
+            try {
+                credentialManager.clearCredentialState(ClearCredentialStateRequest())
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to clear credential state: ${e.message}")
+            } finally {
+                onComplete()
+            }
+        }
+    }
+}
+
 fun signOut(
     context: Context,
     scope: CoroutineScope,
+    forgetDevice: Boolean = false,
     onBeforeSignOut: suspend () -> Unit = {},
     onSignOutComplete: () -> Unit = {}
 ) {
@@ -207,7 +232,9 @@ fun signOut(
             } catch (_: Exception) {
             }
             try {
-                credentialManager.clearCredentialState(ClearCredentialStateRequest())
+                if (forgetDevice) {
+                    credentialManager.clearCredentialState(ClearCredentialStateRequest())
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to clear credential state: ${e.message}")
             } finally {
@@ -222,7 +249,8 @@ fun signOut(
 fun GoogleSignInButton(
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    buttonText: String = "Continue with Google"
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -282,7 +310,7 @@ fun GoogleSignInButton(
                 modifier = Modifier.size(22.dp)
             )
             Spacer(modifier = Modifier.width(10.dp))
-            Text("Continue with Google", fontWeight = FontWeight.Bold)
+            Text(buttonText, fontWeight = FontWeight.Bold)
         }
     }
 }

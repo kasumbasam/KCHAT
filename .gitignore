@@ -9,3 +9,7 @@ firestore-debug.log
 firebase-debug.log
 __pycache__/
 *.pyc
+debug.keystore
+debug.keystore.base64
+.aistudio/
+.build-outputs/

@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.util.LruCache
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -45,7 +46,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -318,16 +323,37 @@ fun MyQrCodeDialog(
     )
 }
 
-fun decodeDataUriBitmap(dataUri: String?): Bitmap? {
-    if (dataUri.isNullOrBlank()) return null
-    return try {
-        val base64Part = dataUri.substringAfter("base64,", dataUri)
-        val bytes = Base64.decode(base64Part, Base64.DEFAULT)
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-    } catch (_: Exception) {
-        null
+private object KchatBitmapCache {
+    private val cache = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
+    private fun keyFor(dataUri: String): String = "${dataUri.length}:${dataUri.hashCode()}"
+
+    fun getCached(dataUri: String?): Bitmap? {
+        if (dataUri.isNullOrBlank()) return null
+        return cache.get(keyFor(dataUri))
+    }
+
+    fun decodeAndCache(dataUri: String?): Bitmap? {
+        if (dataUri.isNullOrBlank()) return null
+        val key = keyFor(dataUri)
+        cache.get(key)?.let { return it }
+        val decoded = try {
+            val base64Part = dataUri.substringAfter("base64,", dataUri)
+            val bytes = Base64.decode(base64Part, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } catch (_: Exception) {
+            null
+        }
+        if (decoded != null) {
+            cache.put(key, decoded)
+        }
+        return decoded
     }
 }
+
+fun decodeDataUriBitmap(dataUri: String?): Bitmap? = KchatBitmapCache.decodeAndCache(dataUri)
 
 @Composable
 fun KchatAvatar(
@@ -340,13 +366,23 @@ fun KchatAvatar(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalKchatPalette.current
-    val bitmap = remember(photoData) { decodeDataUriBitmap(photoData) }
+    val bitmap by produceState<Bitmap?>(
+        initialValue = KchatBitmapCache.getCached(photoData),
+        key1 = photoData
+    ) {
+        if (value == null && !photoData.isNullOrBlank()) {
+            value = withContext(Dispatchers.IO) {
+                KchatBitmapCache.decodeAndCache(photoData)
+            }
+        }
+    }
     val initial = name.trim().firstOrNull()?.uppercase() ?: if (isGroup) "G" else "K"
 
+    val bmp = bitmap
     Box(modifier = modifier.size(size)) {
-        if (bitmap != null) {
+        if (bmp != null) {
             Image(
-                bitmap = bitmap.asImageBitmap(),
+                bitmap = bmp.asImageBitmap(),
                 contentDescription = "$name avatar",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier

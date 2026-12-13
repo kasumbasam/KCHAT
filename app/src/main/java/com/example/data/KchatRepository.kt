@@ -55,6 +55,9 @@ class KchatRepository(context: Context) {
             ?: user.email?.substringBefore('@')?.trim().takeIf { !it.isNullOrBlank() }
             ?: "KCHAT User"
         val cleanUsername = rawName.take(40)
+        val appPrefs = com.example.util.AppPreferencesStore(appContext)
+        val trustedDeviceLabel = appPrefs.getTrustedDeviceLabel()
+        val deviceTagToken = "[${appPrefs.deviceId.take(4).uppercase()}]"
 
         val userRef = db.collection("users").document(uid)
         val userSnap = userRef.get().await()
@@ -79,7 +82,7 @@ class KchatRepository(context: Context) {
                 "customLists" to emptyList<String>(),
                 "recoveryCodeHint" to "Not generated yet",
                 "lastBackupText" to "Not backed up yet",
-                "linkedDevices" to listOf("KCHAT Android • Active Now"),
+                "linkedDevices" to listOf(trustedDeviceLabel),
                 "language" to "en",
                 "appIcon" to "default",
                 "inAppBrowserEnabled" to true,
@@ -100,6 +103,22 @@ class KchatRepository(context: Context) {
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             userRef.set(initialUser).await()
+        } else {
+            val existingDevices = (userSnap.get("linkedDevices") as? List<*>)
+                ?.filterIsInstance<String>()
+                .orEmpty()
+                .filter { it != "KCHAT Android • Active Now" && !it.endsWith(deviceTagToken) }
+            val updatedDevices = (listOf(trustedDeviceLabel) + existingDevices)
+                .distinct()
+                .take(10)
+            if (userSnap.get("linkedDevices") != updatedDevices) {
+                userRef.update(
+                    mapOf(
+                        "linkedDevices" to updatedDevices,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
         }
 
         val profileRef = db.collection("profiles").document(uid)
@@ -132,6 +151,19 @@ class KchatRepository(context: Context) {
         Unit
     }.onFailure { e ->
         if (e is Exception) handleError(e, "users/${user.uid}", OperationType.WRITE)
+    }
+
+    suspend fun removeLinkedDevice(uid: String, currentDevices: List<String>, deviceToRemove: String): Result<Unit> = runCatching {
+        val next = currentDevices.filter { it != deviceToRemove }.take(10)
+        db.collection("users").document(uid).update(
+            mapOf(
+                "linkedDevices" to next,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Unit
+    }.onFailure { e ->
+        if (e is Exception) handleError(e, "users/$uid", OperationType.UPDATE)
     }
 
     fun observeUserAccount(uid: String): Flow<UserAccount?> =

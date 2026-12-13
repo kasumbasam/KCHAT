@@ -21,6 +21,8 @@ import com.example.data.KchatSocialRepository
 import com.example.data.PrivateChat
 import com.example.data.PrivateMessage
 import com.example.data.PublicProfile
+import com.example.data.KchatSqlDatabase
+import com.example.data.SqlStorageStats
 import com.example.data.StoryItem
 import com.example.data.StoryReply
 import com.example.data.UiState
@@ -92,6 +94,10 @@ class KchatViewModel(
     val adaptiveMediaEnabled: StateFlow<Boolean> = _adaptiveMediaEnabled.asStateFlow()
 
     val networkState: StateFlow<NetworkAdapterState> = networkAdapter.state
+
+    private val sqlDb = KchatSqlDatabase.getInstance(appContext)
+    val deviceId = appPrefs.deviceId
+    val sqlStorageStats: StateFlow<SqlStorageStats> = sqlDb.stats
 
     private val _driverSnapshot = MutableStateFlow(
         KchatDriverCoordinator.inspectSystemDrivers(
@@ -165,6 +171,12 @@ class KchatViewModel(
 
     private val _mutedGroupIds = MutableStateFlow(appPrefs.mutedGroupIds)
     val mutedGroupIds: StateFlow<Set<String>> = _mutedGroupIds.asStateFlow()
+
+    private val _rememberAccountAndDevice = MutableStateFlow(appPrefs.rememberAccountAndDevice)
+    val rememberAccountAndDevice: StateFlow<Boolean> = _rememberAccountAndDevice.asStateFlow()
+
+    val trustedDeviceLabel: String = appPrefs.getTrustedDeviceLabel()
+    val deviceDisplayName: String = appPrefs.getDeviceDisplayName()
 
     private val _activeTarget = MutableStateFlow<ChatTarget?>(null)
     val activeTarget: StateFlow<ChatTarget?> = _activeTarget.asStateFlow()
@@ -249,6 +261,23 @@ class KchatViewModel(
     init {
         viewModelScope.launch {
             repo.updateOnlinePresence(currentUserId, true, "Online")
+        }
+        viewModelScope.launch {
+            val cachedContacts = sqlDb.getAllDeviceContacts(currentUserId, deviceId)
+            if (cachedContacts.isNotEmpty()) {
+                _deviceContacts.value = cachedContacts.map { c ->
+                    DeviceContactEntry(
+                        contactId = c.contactId,
+                        displayName = c.displayName,
+                        phoneNumber = c.phoneNumber,
+                        phoneHashes = c.phoneHashes
+                    )
+                }
+                _matchedPhoneContacts.value = cachedContacts.mapNotNull { c ->
+                    c.matchedProfile?.let { p -> c.contactId to p }
+                }.toMap()
+            }
+            scanDeviceContacts(appContext, silent = true)
         }
         viewModelScope.launch {
             networkAdapter.state.collect { netState ->
@@ -421,19 +450,56 @@ class KchatViewModel(
 
     fun ensureInitialized(user: KchatAuthUser) {
         appPrefs.hasSeenWelcome = true
-        appPrefs.upsertSavedAccount(
-            SavedAccountSummary(
-                uid = user.uid,
-                username = user.displayName ?: user.email?.substringBefore('@') ?: "KCHAT User",
-                email = user.email ?: ""
+        if (appPrefs.rememberAccountAndDevice) {
+            appPrefs.upsertSavedAccount(
+                SavedAccountSummary(
+                    uid = user.uid,
+                    username = user.displayName ?: user.email?.substringBefore('@') ?: "KCHAT User",
+                    email = user.email ?: "",
+                    lastActiveMs = System.currentTimeMillis(),
+                    rememberedDeviceName = deviceDisplayName
+                )
             )
-        )
+        } else {
+            appPrefs.lastSignedInUid = user.uid
+        }
         if (_initialized.value) return
         _initialized.value = true
         viewModelScope.launch {
             repo.ensureUserInitialized(user).onFailure {
                 _toastMessage.value = it.localizedMessage ?: "Failed to initialize profile"
             }
+        }
+    }
+
+    fun setRememberAccountAndDevice(enabled: Boolean, currentUser: KchatAuthUser?) {
+        appPrefs.rememberAccountAndDevice = enabled
+        _rememberAccountAndDevice.value = enabled
+        if (enabled && currentUser != null) {
+            appPrefs.upsertSavedAccount(
+                SavedAccountSummary(
+                    uid = currentUser.uid,
+                    username = userAccount.value?.username?.ifBlank { currentUser.displayName ?: "KCHAT User" }
+                        ?: currentUser.displayName
+                        ?: currentUser.email?.substringBefore('@')
+                        ?: "KCHAT User",
+                    email = currentUser.email ?: "",
+                    lastActiveMs = System.currentTimeMillis(),
+                    rememberedDeviceName = deviceDisplayName
+                )
+            )
+            _toastMessage.value = "Account & this device will stay remembered"
+        } else if (!enabled) {
+            _toastMessage.value = "Auto sign-in paused for this device"
+        }
+    }
+
+    fun removeLinkedDevice(deviceLabel: String) {
+        val currentList = userAccount.value?.linkedDevices.orEmpty()
+        viewModelScope.launch {
+            repo.removeLinkedDevice(currentUserId, currentList, deviceLabel)
+                .onSuccess { _toastMessage.value = "Removed device from session list" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not remove device" }
         }
     }
 
@@ -445,9 +511,9 @@ class KchatViewModel(
                 val localContacts = DeviceContactsHelper.readPhoneContacts(context)
                 _deviceContacts.value = localContacts
                 val hashes = localContacts.flatMap { it.phoneHashes }.distinct()
-                if (hashes.isNotEmpty()) {
+                val matchedByContact = if (hashes.isNotEmpty()) {
                     val matchedByHash = repo.findProfilesByPhoneHashes(hashes).getOrThrow()
-                    val matchedByContact = buildMap {
+                    buildMap {
                         localContacts.forEach { entry ->
                             val found = entry.phoneHashes.firstNotNullOfOrNull { h ->
                                 matchedByHash[h]?.takeIf { it.userId != currentUserId }
@@ -457,16 +523,18 @@ class KchatViewModel(
                             }
                         }
                     }
-                    _matchedPhoneContacts.value = matchedByContact
-                    if (!silent) {
-                        _toastMessage.value = "Synced ${localContacts.size} phone contacts (${matchedByContact.size} on KCHAT)"
-                    }
                 } else {
-                    _matchedPhoneContacts.value = emptyMap()
-                    if (!silent) {
+                    emptyMap()
+                }
+                _matchedPhoneContacts.value = matchedByContact
+                if (!silent) {
+                    if (hashes.isNotEmpty()) {
+                        _toastMessage.value = "Synced ${localContacts.size} phone contacts (${matchedByContact.size} on KCHAT)"
+                    } else {
                         _toastMessage.value = "No phone numbers found on device"
                     }
                 }
+                sqlDb.replaceDeviceContacts(currentUserId, deviceId, localContacts, matchedByContact)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -968,7 +1036,10 @@ class KchatViewModel(
     fun deleteAccount(onComplete: () -> Unit) {
         viewModelScope.launch {
             repo.deleteAccountData(currentUserId)
-                .onSuccess { onComplete() }
+                .onSuccess {
+                    sqlDb.clearAccountSession(currentUserId, deviceId)
+                    onComplete()
+                }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Account deletion failed" }
         }
     }
@@ -1050,7 +1121,8 @@ class KchatViewModel(
         mediaData: String,
         caption: String,
         audience: String,
-        allowSharing: Boolean
+        allowSharing: Boolean,
+        taggedNames: List<String>? = null
     ) {
         val me = userAccount.value
         val myProfile = publicProfiles.value.firstOrNull { it.userId == currentUserId }
@@ -1072,10 +1144,44 @@ class KchatViewModel(
                 audience = audience,
                 visibleToUids = visibleUids,
                 allowSharing = allowSharing,
-                taggedNames = null,
+                taggedNames = taggedNames?.ifEmpty { null },
                 expiryHours = me?.storyExpiryHours ?: 24L
             ).onSuccess { _toastMessage.value = "Photo status published!" }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not publish photo status" }
+        }
+    }
+
+    fun createVoiceStory(
+        audioData: String,
+        caption: String,
+        audience: String,
+        allowSharing: Boolean,
+        taggedNames: List<String>? = null
+    ) {
+        val me = userAccount.value
+        val myProfile = publicProfiles.value.firstOrNull { it.userId == currentUserId }
+        val visibleUids = computeStoryAudienceUids(audience)
+        viewModelScope.launch {
+            socialRepo.createStory(
+                authorUid = currentUserId,
+                authorName = me?.username ?: "Me",
+                authorPhotoData = myProfile?.photoData,
+                storyType = "voice",
+                text = caption.ifBlank { "Voice note status" },
+                mediaData = audioData,
+                caption = caption.ifBlank { null },
+                backgroundColor = 0xFF0B6CF5L,
+                fontStyle = "sans",
+                textAlign = "center",
+                bold = false,
+                italic = false,
+                audience = audience,
+                visibleToUids = visibleUids,
+                allowSharing = allowSharing,
+                taggedNames = taggedNames?.ifEmpty { null },
+                expiryHours = me?.storyExpiryHours ?: 24L
+            ).onSuccess { _toastMessage.value = "Voice status published!" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not publish voice status" }
         }
     }
 

@@ -60,6 +60,7 @@ import com.example.ai.FirebaseAiRepository
 import com.example.auth.KchatAuthUser
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.findActivity
+import com.example.auth.forgetSavedCredentialState
 import com.example.auth.onAddAnotherAccountClicked
 import com.example.auth.signOut
 import com.example.data.KchatRepository
@@ -132,13 +133,20 @@ fun KchatRootApp() {
     val firebaseAuth = remember { Firebase.auth }
 
     var authUser by remember { mutableStateOf(firebaseAuth.currentUser) }
-    var isCheckingSession by remember { mutableStateOf(firebaseAuth.currentUser == null) }
+    var rememberAccountAndDevice by remember { mutableStateOf(appPrefs.rememberAccountAndDevice) }
+    var rememberedAccount by remember { mutableStateOf(appPrefs.getPreferredSavedAccount()) }
+    var suppressAutoSignInOnce by remember { mutableStateOf(false) }
+    var isCheckingSession by remember {
+        mutableStateOf(firebaseAuth.currentUser == null && appPrefs.rememberAccountAndDevice)
+    }
 
     DisposableEffect(firebaseAuth) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
             authUser = auth.currentUser
             if (auth.currentUser != null) {
                 isCheckingSession = false
+                suppressAutoSignInOnce = false
+                rememberedAccount = appPrefs.getPreferredSavedAccount()
             }
         }
         firebaseAuth.addAuthStateListener(listener)
@@ -146,9 +154,10 @@ fun KchatRootApp() {
     }
 
     LaunchedEffect(Unit) {
-        if (firebaseAuth.currentUser == null) {
+        if (firebaseAuth.currentUser == null && appPrefs.rememberAccountAndDevice && !suppressAutoSignInOnce) {
             attemptAutoSignIn(
                 context = context,
+                rememberAccountAndDevice = true,
                 onAuthSuccess = {
                     authUser = firebaseAuth.currentUser
                     isCheckingSession = false
@@ -163,7 +172,9 @@ fun KchatRootApp() {
         }
     }
 
-    var hasSeenWelcome by remember { mutableStateOf(appPrefs.hasSeenWelcome) }
+    var hasSeenWelcome by remember {
+        mutableStateOf(appPrefs.hasSeenWelcome || appPrefs.getSavedAccounts().isNotEmpty())
+    }
     var unlockedThisSession by remember {
         mutableStateOf(!appPrefs.appLockEnabled || appPrefs.appLockPin.length != 4)
     }
@@ -190,7 +201,25 @@ fun KchatRootApp() {
                     }
                 )
             } else {
-                AuthScreen(onAuthSuccess = { authUser = firebaseAuth.currentUser })
+                AuthScreen(
+                    onAuthSuccess = {
+                        suppressAutoSignInOnce = false
+                        authUser = firebaseAuth.currentUser
+                        rememberedAccount = appPrefs.getPreferredSavedAccount()
+                    },
+                    rememberedAccount = if (rememberAccountAndDevice) rememberedAccount else null,
+                    deviceDisplayName = appPrefs.getDeviceDisplayName(),
+                    rememberAccountAndDevice = rememberAccountAndDevice,
+                    onRememberAccountAndDeviceChange = { enabled ->
+                        appPrefs.rememberAccountAndDevice = enabled
+                        rememberAccountAndDevice = enabled
+                    },
+                    onForgetRememberedAccount = {
+                        appPrefs.clearAllRememberedAccounts()
+                        rememberedAccount = null
+                        forgetSavedCredentialState(context = context, scope = scope)
+                    }
+                )
             }
         }
     } else if (!unlockedThisSession && appPrefs.appLockEnabled && appPrefs.appLockPin.length == 4) {
@@ -204,7 +233,17 @@ fun KchatRootApp() {
         key(user.uid) {
             AuthenticatedKchatShell(
                 firebaseUser = user,
-                appPrefs = appPrefs
+                appPrefs = appPrefs,
+                onSessionSignedOut = { forgotDevice ->
+                    suppressAutoSignInOnce = true
+                    if (forgotDevice) {
+                        appPrefs.clearAllRememberedAccounts()
+                        rememberedAccount = null
+                    } else {
+                        rememberedAccount = appPrefs.getPreferredSavedAccount()
+                    }
+                    rememberAccountAndDevice = appPrefs.rememberAccountAndDevice
+                }
             )
         }
     }
@@ -213,7 +252,8 @@ fun KchatRootApp() {
 @Composable
 private fun AuthenticatedKchatShell(
     firebaseUser: KchatAuthUser,
-    appPrefs: AppPreferencesStore
+    appPrefs: AppPreferencesStore,
+    onSessionSignedOut: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -279,6 +319,8 @@ private fun AuthenticatedKchatShell(
     val driverSnapshot by viewModel.driverSnapshot.collectAsStateWithLifecycle()
     val isFlushingOutbox by viewModel.isFlushingOutbox.collectAsStateWithLifecycle()
     val adaptiveMediaEnabled by viewModel.adaptiveMediaEnabled.collectAsStateWithLifecycle()
+    val rememberAccountAndDevice by viewModel.rememberAccountAndDevice.collectAsStateWithLifecycle()
+    val sqlStorageStats by viewModel.sqlStorageStats.collectAsStateWithLifecycle()
 
     // Apply FLAG_SECURE dynamically when user enables Screen Security
     SideEffect {
@@ -477,14 +519,38 @@ private fun AuthenticatedKchatShell(
                                 signOut(
                                     context = context,
                                     scope = scope,
-                                    onBeforeSignOut = { viewModel.onBeforeSignOut() }
+                                    forgetDevice = false,
+                                    onBeforeSignOut = { viewModel.onBeforeSignOut() },
+                                    onSignOutComplete = { onSessionSignedOut(false) }
+                                )
+                            },
+                            onSignOutAndForgetDevice = {
+                                signOut(
+                                    context = context,
+                                    scope = scope,
+                                    forgetDevice = true,
+                                    onBeforeSignOut = { viewModel.onBeforeSignOut() },
+                                    onSignOutComplete = { onSessionSignedOut(true) }
                                 )
                             },
                             onDeleteAccount = {
                                 viewModel.deleteAccount {
-                                    signOut(context = context, scope = scope)
+                                    signOut(
+                                        context = context,
+                                        scope = scope,
+                                        forgetDevice = true,
+                                        onSignOutComplete = { onSessionSignedOut(true) }
+                                    )
                                 }
                             },
+                            rememberAccountAndDevice = rememberAccountAndDevice,
+                            trustedDeviceLabel = viewModel.trustedDeviceLabel,
+                            onSetRememberAccountAndDevice = { enabled ->
+                                viewModel.setRememberAccountAndDevice(enabled, firebaseUser)
+                                savedAccounts = appPrefs.getSavedAccounts()
+                            },
+                            onRemoveLinkedDevice = viewModel::removeLinkedDevice,
+                            sqlStorageStats = sqlStorageStats,
                             networkState = networkState,
                             driverSnapshot = driverSnapshot,
                             pendingOutboxCount = pendingOutboxCount,
@@ -553,6 +619,15 @@ private fun AuthenticatedKchatShell(
                                     },
                                     onOpenCreateChannel = { showCreateChannelDialog = true },
                                     onToggleFollowChannel = viewModel::toggleFollowChannel,
+                                    onPublishTextStory = { text, bg, font, align, bold, italic, aud, allowShare, tags ->
+                                        viewModel.createTextStory(text, bg, font, align, bold, italic, aud, allowShare, tags)
+                                    },
+                                    onPublishPhotoStory = { media, caption, aud, allowShare, tags ->
+                                        viewModel.createPhotoStory(media, caption, aud, allowShare, tags)
+                                    },
+                                    onPublishVoiceStory = { audio, caption, aud, allowShare, tags ->
+                                        viewModel.createVoiceStory(audio, caption, aud, allowShare, tags)
+                                    },
                                     onAddAnotherAccount = {
                                         onAddAnotherAccountClicked(
                                             context = context,
@@ -568,7 +643,9 @@ private fun AuthenticatedKchatShell(
                                         signOut(
                                             context = context,
                                             scope = scope,
-                                            onBeforeSignOut = { viewModel.onBeforeSignOut() }
+                                            forgetDevice = false,
+                                            onBeforeSignOut = { viewModel.onBeforeSignOut() },
+                                            onSignOutComplete = { onSessionSignedOut(false) }
                                         )
                                     },
                                     pendingOutboxCount = pendingOutboxCount,
@@ -578,6 +655,8 @@ private fun AuthenticatedKchatShell(
                                         selectedSettingsSection = SettingsSection.SYSTEM_DRIVERS
                                         secondaryRoute = SecondaryRoute.SETTINGS
                                     },
+                                    sqlStorageStats = sqlStorageStats,
+                                    trustedDeviceLabel = viewModel.trustedDeviceLabel,
                                     modifier = mod
                                 )
                             }
@@ -817,7 +896,12 @@ private fun AuthenticatedKchatShell(
                         disappearingSeconds = disappearing
                     )
                 },
-                onRemoveContact = { viewModel.removeContact(currentTarget.peerUid) }
+                onRemoveContact = { viewModel.removeContact(currentTarget.peerUid) },
+                onStartCall = viewModel::startCall,
+                onOpenMessageSearch = {
+                    showContactInfoDialog = false
+                    showSearchDialog = true
+                }
             )
         }
 
@@ -951,9 +1035,15 @@ private fun AuthenticatedKchatShell(
                 story = viewerStory,
                 currentUserId = firebaseUser.uid,
                 replies = activeStoryReplies,
+                allStories = stories,
+                publicProfiles = publicProfiles,
                 onDismiss = { viewingStoryId = null },
                 onToggleLike = { viewModel.toggleStoryLike(viewerStory) },
-                onSendReply = { replyText -> viewModel.sendStoryReply(viewerStory, replyText) }
+                onSendReply = { replyText -> viewModel.sendStoryReply(viewerStory, replyText) },
+                onDeleteStory = { storyId ->
+                    viewModel.deleteStory(storyId)
+                    viewingStoryId = null
+                }
             )
         }
 

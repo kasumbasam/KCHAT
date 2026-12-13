@@ -3,15 +3,19 @@ package com.example.util
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.util.UUID
 
 @Serializable
 data class SavedAccountSummary(
     val uid: String,
     val username: String,
-    val email: String
+    val email: String,
+    val lastActiveMs: Long = 0L,
+    val rememberedDeviceName: String = ""
 )
 
 class AppPreferencesStore(context: Context) {
@@ -22,6 +26,51 @@ class AppPreferencesStore(context: Context) {
     var hasSeenWelcome: Boolean
         get() = prefs.getBoolean("has_seen_welcome", false)
         set(value) = prefs.edit().putBoolean("has_seen_welcome", value).apply()
+
+    var rememberAccountAndDevice: Boolean
+        get() = prefs.getBoolean("remember_account_and_device", true)
+        set(value) = prefs.edit().putBoolean("remember_account_and_device", value).apply()
+
+    var lastSignedInUid: String
+        get() = prefs.getString("last_signed_in_uid", "") ?: ""
+        set(value) = prefs.edit().putString("last_signed_in_uid", value).apply()
+
+    val deviceId: String
+        get() {
+            val existing = prefs.getString("trusted_device_id", null)
+            if (!existing.isNullOrBlank()) return existing
+            val created = UUID.randomUUID().toString()
+            prefs.edit().putString("trusted_device_id", created).apply()
+            return created
+        }
+
+    var deviceTrustedSinceMs: Long
+        get() {
+            val existing = prefs.getLong("trusted_device_since_ms", 0L)
+            if (existing > 0L) return existing
+            val now = System.currentTimeMillis()
+            prefs.edit().putLong("trusted_device_since_ms", now).apply()
+            return now
+        }
+        set(value) = prefs.edit().putLong("trusted_device_since_ms", value).apply()
+
+    fun getDeviceDisplayName(): String {
+        val mfg = Build.MANUFACTURER.orEmpty().trim().replaceFirstChar { it.uppercase() }
+        val model = Build.MODEL.orEmpty().trim()
+        val hardware = when {
+            model.isBlank() && mfg.isBlank() -> "Android Device"
+            model.startsWith(mfg, ignoreCase = true) -> model
+            mfg.isBlank() -> model
+            else -> "$mfg $model"
+        }
+        val os = Build.VERSION.RELEASE?.takeIf { it.isNotBlank() } ?: "${Build.VERSION.SDK_INT}"
+        return "$hardware · Android $os".take(60)
+    }
+
+    fun getTrustedDeviceLabel(): String {
+        val shortTag = deviceId.take(4).uppercase()
+        return "${getDeviceDisplayName()} [$shortTag]".take(75)
+    }
 
     var appLockEnabled: Boolean
         get() = prefs.getBoolean("app_lock_enabled", false)
@@ -56,15 +105,36 @@ class AppPreferencesStore(context: Context) {
         }
     }
 
+    fun getPreferredSavedAccount(): SavedAccountSummary? {
+        val accounts = getSavedAccounts()
+        if (accounts.isEmpty()) return null
+        val preferredUid = lastSignedInUid
+        return accounts.firstOrNull { it.uid == preferredUid } ?: accounts.firstOrNull()
+    }
+
     fun upsertSavedAccount(account: SavedAccountSummary) {
-        val current = getSavedAccounts().filter { it.uid != account.uid }.toMutableList()
-        current.add(0, account)
+        val enriched = account.copy(
+            lastActiveMs = if (account.lastActiveMs > 0L) account.lastActiveMs else System.currentTimeMillis(),
+            rememberedDeviceName = account.rememberedDeviceName.ifBlank { getDeviceDisplayName() }
+        )
+        val current = getSavedAccounts().filter { it.uid != enriched.uid }.toMutableList()
+        current.add(0, enriched)
+        lastSignedInUid = enriched.uid
+        deviceTrustedSinceMs
         prefs.edit().putString("saved_accounts_json", json.encodeToString(current.take(6))).apply()
     }
 
     fun removeSavedAccount(uid: String) {
         val current = getSavedAccounts().filter { it.uid != uid }
+        if (lastSignedInUid == uid) {
+            lastSignedInUid = current.firstOrNull()?.uid ?: ""
+        }
         prefs.edit().putString("saved_accounts_json", json.encodeToString(current)).apply()
+    }
+
+    fun clearAllRememberedAccounts() {
+        lastSignedInUid = ""
+        prefs.edit().putString("saved_accounts_json", "[]").apply()
     }
 }
 

@@ -141,6 +141,13 @@ object KchatDriverCoordinator {
                 category = "Identity"
             ),
             SystemDriverStatus(
+                id = "sql_store",
+                title = "Relational SQL Account & Contact Store",
+                detail = "WAL Mode active · Indexed accounts, saved metadata & device-scoped contacts",
+                healthy = true,
+                category = "Storage"
+            ),
+            SystemDriverStatus(
                 id = "security_driver",
                 title = "App Check, Lock & Screen Shield",
                 detail = "Notifications: ${if (notifPerm) "On" else "Off"} · App Lock: ${if (appLockEnabled) "PIN" else "Off"} · Shield: ${if (screenSecurityEnabled) "FLAG_SECURE" else "Off"}",

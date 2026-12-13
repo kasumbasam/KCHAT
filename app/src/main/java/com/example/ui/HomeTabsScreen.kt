@@ -110,6 +110,7 @@ import com.example.data.ContactEntry
 import com.example.data.DeviceContactEntry
 import com.example.data.PrivateChat
 import com.example.data.PublicProfile
+import com.example.data.SqlStorageStats
 import com.example.data.StoryItem
 import com.example.data.UserAccount
 import com.example.ui.theme.LocalKchatPalette
@@ -155,10 +156,15 @@ fun HomeTabsPane(
     onToggleFollowChannel: (ChannelItem) -> Unit,
     onAddAnotherAccount: () -> Unit,
     onSignOut: () -> Unit,
+    onPublishTextStory: ((text: String, bg: Long, font: String, align: String, bold: Boolean, italic: Boolean, aud: String, allowShare: Boolean, tags: List<String>) -> Unit)? = null,
+    onPublishPhotoStory: ((media: String, caption: String, aud: String, allowShare: Boolean, tags: List<String>) -> Unit)? = null,
+    onPublishVoiceStory: ((audio: String, caption: String, aud: String, allowShare: Boolean, tags: List<String>) -> Unit)? = null,
     pendingOutboxCount: Int = 0,
     networkState: NetworkAdapterState = NetworkAdapterState(),
     isFlushingOutbox: Boolean = false,
     onOpenSystemDrivers: () -> Unit = { onOpenSettingsSection(SettingsSection.SYSTEM_DRIVERS) },
+    sqlStorageStats: SqlStorageStats = SqlStorageStats(),
+    trustedDeviceLabel: String = "",
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -655,7 +661,11 @@ fun HomeTabsPane(
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(bottom = 84.dp)
                             ) {
-                                items(unifiedRows, key = { it.id }) { row ->
+                                items(
+                                    items = unifiedRows,
+                                    key = { it.id },
+                                    contentType = { if (it.isGroup) "group_chat" else "private_chat" }
+                                ) { row ->
                                     val isSelected = if (row.isGroup) {
                                         (activeTarget as? ChatTarget.Group)?.groupId == row.targetId
                                     } else {
@@ -893,11 +903,14 @@ fun HomeTabsPane(
                         onOpenStoryPrivacy = onOpenStoryPrivacy,
                         onOpenStoryViewer = onOpenStoryViewer,
                         onOpenCreateChannel = onOpenCreateChannel,
-                        onToggleFollowChannel = onToggleFollowChannel
+                        onToggleFollowChannel = onToggleFollowChannel,
+                        onPublishTextStory = onPublishTextStory,
+                        onPublishPhotoStory = onPublishPhotoStory,
+                        onPublishVoiceStory = onPublishVoiceStory
                     )
                 }
 
-                // TAB 3: REAL PHONE CONTACTS DISCOVERY & DIRECTORY
+                // TAB 3: DEVICE-SCOPED REGISTERED PHONE CONTACTS
                 3 -> {
                     ContactsTabContent(
                         currentUserId = currentUserId,
@@ -905,7 +918,8 @@ fun HomeTabsPane(
                         syncingContacts = syncingContacts,
                         deviceContacts = deviceContacts,
                         matchedPhoneContacts = matchedPhoneContacts,
-                        publicProfiles = publicProfiles,
+                        sqlStorageStats = sqlStorageStats,
+                        trustedDeviceLabel = trustedDeviceLabel,
                         onRequestContactsPermission = {
                             contactsPermLauncher.launch(Manifest.permission.READ_CONTACTS)
                         },
@@ -940,7 +954,8 @@ private fun ContactsTabContent(
     syncingContacts: Boolean,
     deviceContacts: List<DeviceContactEntry>,
     matchedPhoneContacts: Map<String, PublicProfile>,
-    publicProfiles: List<PublicProfile>,
+    sqlStorageStats: SqlStorageStats,
+    trustedDeviceLabel: String,
     onRequestContactsPermission: () -> Unit,
     onSyncNow: () -> Unit,
     onOpenPrivateChat: (String) -> Unit,
@@ -949,23 +964,20 @@ private fun ContactsTabContent(
 ) {
     val palette = LocalKchatPalette.current
     var query by remember { mutableStateOf("") }
+    var showInviteTab by remember { mutableStateOf(false) }
 
     val matchedList = remember(deviceContacts, matchedPhoneContacts, query, currentUserId) {
         deviceContacts.mapNotNull { dc ->
             val prof = matchedPhoneContacts[dc.contactId] ?: return@mapNotNull null
             if (prof.userId == currentUserId) return@mapNotNull null
-            if (query.isNotBlank() && !dc.displayName.contains(query, true) && !prof.username.contains(query, true)) {
+            if (query.isNotBlank() &&
+                !dc.displayName.contains(query, true) &&
+                !prof.username.contains(query, true) &&
+                !dc.phoneNumber.contains(query)
+            ) {
                 return@mapNotNull null
             }
             dc to prof
-        }
-    }
-    val matchedUids = remember(matchedList) { matchedList.map { it.second.userId }.toSet() }
-    val directoryProfiles = remember(publicProfiles, matchedUids, currentUserId, query) {
-        publicProfiles.filter {
-            it.userId != currentUserId &&
-                it.userId !in matchedUids &&
-                (query.isBlank() || it.username.contains(query, true))
         }
     }
     val inviteList = remember(deviceContacts, matchedPhoneContacts, query) {
@@ -986,12 +998,23 @@ private fun ContactsTabContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = "Contacts",
-                style = MaterialTheme.typography.headlineMedium,
-                color = palette.text,
-                fontWeight = FontWeight.Bold
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Contacts",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = palette.text,
+                    fontWeight = FontWeight.Bold
+                )
+                if (trustedDeviceLabel.isNotBlank()) {
+                    Text(
+                        text = "Registered on $trustedDeviceLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
             if (hasContactsPermission) {
                 TextButton(onClick = onSyncNow, enabled = !syncingContacts) {
                     if (syncingContacts) {
@@ -1000,7 +1023,7 @@ private fun ContactsTabContent(
                         Icon(Icons.Default.Refresh, contentDescription = "Sync contacts", tint = palette.accent, modifier = Modifier.size(18.dp))
                     }
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Sync", color = palette.accent)
+                    Text(if (syncingContacts) "Syncing" else "Sync", color = palette.accent)
                 }
             }
         }
@@ -1009,12 +1032,13 @@ private fun ContactsTabContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(palette.panel.copy(alpha = 0.68f))
-                .padding(horizontal = 14.dp, vertical = 6.dp)
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("Search phone contacts & KCHAT users...", color = palette.muted) },
+                placeholder = { Text("Search registered device contacts...", color = palette.muted) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = palette.muted) },
                 singleLine = true,
                 shape = RoundedCornerShape(22.dp),
@@ -1028,6 +1052,37 @@ private fun ContactsTabContent(
                 ),
                 modifier = Modifier.fillMaxWidth()
             )
+            if (hasContactsPermission) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = !showInviteTab,
+                        onClick = { showInviteTab = false },
+                        label = { Text("Registered (${matchedList.size})") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = palette.primaryBlue,
+                            selectedLabelColor = Color.White,
+                            containerColor = palette.panel2,
+                            labelColor = palette.muted
+                        )
+                    )
+                    if (inviteList.isNotEmpty()) {
+                        FilterChip(
+                            selected = showInviteTab,
+                            onClick = { showInviteTab = true },
+                            label = { Text("Invite (${inviteList.size})") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = palette.primaryBlue,
+                                selectedLabelColor = Color.White,
+                                containerColor = palette.panel2,
+                                labelColor = palette.muted
+                            )
+                        )
+                    }
+                }
+            }
         }
 
         LazyColumn(
@@ -1054,14 +1109,14 @@ private fun ContactsTabContent(
                             ) {
                                 Icon(Icons.Default.Sync, contentDescription = null, tint = palette.accent)
                                 Text(
-                                    text = "Detect Phone Contacts on KCHAT",
+                                    text = "Auto-Sync Device Contacts",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = palette.text,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
                             Text(
-                                text = "Allow Contacts access to automatically detect which of your phone contacts already have KCHAT accounts and start chatting instantly.",
+                                text = "Allow Contacts access so KCHAT can automatically extract contacts from this device, save them in the local SQL store, and list only your registered KCHAT contacts.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.muted
                             )
@@ -1071,7 +1126,7 @@ private fun ContactsTabContent(
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth().testTag("allow_contacts_permission_button")
                             ) {
-                                Text("Allow Contacts Access", fontWeight = FontWeight.Bold)
+                                Text("Allow & Auto-Sync Contacts", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -1079,7 +1134,7 @@ private fun ContactsTabContent(
             } else {
                 item {
                     Text(
-                        text = "${deviceContacts.size} phone contacts scanned · ${matchedPhoneContacts.size} on KCHAT",
+                        text = "SQL Auto-Sync · ${matchedList.size} registered on KCHAT (from ${sqlStorageStats.totalExtractedContacts.coerceAtLeast(deviceContacts.size)} device contacts)",
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.accent,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
@@ -1087,105 +1142,109 @@ private fun ContactsTabContent(
                 }
             }
 
-            if (matchedList.isNotEmpty()) {
-                item {
-                    Text(
-                        text = "On KCHAT (From Your Phone)",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = palette.muted,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                    )
-                }
-                items(matchedList, key = { "match_${it.first.contactId}" }) { (dc, prof) ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpenPrivateChat(prof.userId) }
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        KchatAvatar(
-                            name = prof.username,
-                            photoData = prof.photoData,
-                            size = 48.dp,
-                            showOnlineDot = true,
-                            isOnline = prof.onlineStatus
+            if (!showInviteTab) {
+                if (matchedList.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "Registered Accounts in Your Device Contacts",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = palette.muted,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(dc.displayName, style = MaterialTheme.typography.titleMedium, color = palette.text)
-                            Text(
-                                text = "@${prof.username} · ${dc.phoneNumber}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.accent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                    }
+                    items(
+                        items = matchedList,
+                        key = { "match_${it.first.contactId}" },
+                        contentType = { "registered_contact" }
+                    ) { (dc, prof) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenPrivateChat(prof.userId) }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            KchatAvatar(
+                                name = prof.username,
+                                photoData = prof.photoData,
+                                size = 48.dp,
+                                showOnlineDot = true,
+                                isOnline = prof.onlineStatus
                             )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(dc.displayName, style = MaterialTheme.typography.titleMedium, color = palette.text)
+                                Text(
+                                    text = "@${prof.username} · ${dc.phoneNumber}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(onClick = { onStartCall(prof, "audio") }) {
+                                Icon(Icons.Default.Call, contentDescription = "Audio Call", tint = palette.onlineGreen)
+                            }
+                            IconButton(onClick = { onStartCall(prof, "video") }) {
+                                Icon(Icons.Default.Videocam, contentDescription = "Video Call", tint = palette.accent)
+                            }
                         }
-                        IconButton(onClick = { onStartCall(prof, "audio") }) {
-                            Icon(Icons.Default.Call, contentDescription = "Audio Call", tint = palette.onlineGreen)
-                        }
-                        IconButton(onClick = { onStartCall(prof, "video") }) {
-                            Icon(Icons.Default.Videocam, contentDescription = "Video Call", tint = palette.accent)
+                        HorizontalDivider(color = palette.border.copy(alpha = 0.45f))
+                    }
+                } else if (hasContactsPermission) {
+                    item {
+                        TechGlassCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = if (syncingContacts) "Scanning device contacts..." else "No registered device contacts yet",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = palette.text,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Only phone contacts from this specific device that have a registered KCHAT account appear here. New contacts added to your phone sync automatically.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.muted
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = onSyncNow,
+                                        enabled = !syncingContacts,
+                                        colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White)
+                                    ) {
+                                        Text(if (syncingContacts) "Syncing..." else "Sync Contacts Now")
+                                    }
+                                    if (inviteList.isNotEmpty()) {
+                                        OutlinedButton(onClick = { showInviteTab = true }) {
+                                            Text("Invite (${inviteList.size})", color = palette.accent)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.45f))
                 }
-            }
-
-            if (directoryProfiles.isNotEmpty()) {
+            } else if (inviteList.isNotEmpty()) {
                 item {
                     Text(
-                        text = "KCHAT Directory (${directoryProfiles.size})",
+                        text = "Unregistered Device Contacts",
                         style = MaterialTheme.typography.labelLarge,
                         color = palette.muted,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                     )
                 }
-                items(directoryProfiles, key = { "dir_${it.userId}" }) { prof ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpenPrivateChat(prof.userId) }
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        KchatAvatar(
-                            name = prof.username,
-                            photoData = prof.photoData,
-                            size = 46.dp,
-                            showOnlineDot = true,
-                            isOnline = prof.onlineStatus
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(prof.username, style = MaterialTheme.typography.titleMedium, color = palette.text)
-                            Text(
-                                text = prof.about,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        IconButton(onClick = { onStartCall(prof, "audio") }) {
-                            Icon(Icons.Default.Call, contentDescription = "Call", tint = palette.accent)
-                        }
-                    }
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.45f))
-                }
-            }
-
-            if (inviteList.isNotEmpty()) {
-                item {
-                    Text(
-                        text = "Invite to KCHAT",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = palette.muted,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                    )
-                }
-                items(inviteList, key = { "inv_${it.contactId}" }) { dc ->
+                items(
+                    items = inviteList,
+                    key = { "inv_${it.contactId}" },
+                    contentType = { "invite_contact" }
+                ) { dc ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

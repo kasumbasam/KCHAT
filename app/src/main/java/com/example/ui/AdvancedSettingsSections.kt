@@ -436,6 +436,9 @@ fun GeneralSettingsSection(
     currentUserId: String,
     enterToSend: Boolean,
     onEnterToSendChange: (Boolean) -> Unit,
+    rememberAccountAndDevice: Boolean = true,
+    onRememberAccountAndDeviceChange: (Boolean) -> Unit = {},
+    trustedDeviceLabel: String = "",
     onUpdateUserPreferences: (Map<String, Any>, String?) -> Unit,
     onUpdateProfileQuick: (String, String) -> Unit,
     onApplyAppIcon: (String) -> Unit,
@@ -546,6 +549,27 @@ fun GeneralSettingsSection(
             Switch(checked = enterToSend, onCheckedChange = onEnterToSendChange)
         }
 
+        Row(
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(palette.panel).padding(14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Remember Account & This Device", style = MaterialTheme.typography.titleSmall, color = palette.text)
+                Text(
+                    if (trustedDeviceLabel.isNotBlank()) "Keep $trustedDeviceLabel signed in automatically"
+                    else "Skip repeated sign-in prompts every time you open KCHAT",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.muted
+                )
+            }
+            Switch(
+                checked = rememberAccountAndDevice,
+                onCheckedChange = onRememberAccountAndDeviceChange,
+                modifier = Modifier.testTag("remember_account_general_switch")
+            )
+        }
+
         HorizontalDivider(color = palette.border)
 
         Text("Change Username & Number", style = MaterialTheme.typography.titleMedium, color = palette.accent, fontWeight = FontWeight.Bold)
@@ -583,12 +607,15 @@ fun GeneralSettingsSection(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(Icons.Default.AccountCircle, contentDescription = null, tint = if (isCurrent) palette.accent else palette.muted)
                     Column {
                         Text(acc.username, color = palette.text, style = MaterialTheme.typography.titleSmall)
                         if (acc.email.isNotBlank()) {
                             Text(acc.email, color = palette.muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (acc.rememberedDeviceName.isNotBlank()) {
+                            Text("Remembered on ${acc.rememberedDeviceName}", color = palette.accent, style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }

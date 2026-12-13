@@ -23,9 +23,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Sms
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.VoiceChat
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -34,7 +36,9 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,11 +56,13 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.auth.GoogleSignInButton
 import com.example.ui.theme.LocalKchatPalette
+import com.example.util.SavedAccountSummary
 
 @Composable
 fun WelcomeOnboardingScreen(
@@ -181,7 +187,12 @@ private fun WelcomeFeatureRow(icon: ImageVector, label: String) {
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit
+    onAuthSuccess: () -> Unit,
+    rememberedAccount: SavedAccountSummary? = null,
+    deviceDisplayName: String = "",
+    rememberAccountAndDevice: Boolean = true,
+    onRememberAccountAndDeviceChange: (Boolean) -> Unit = {},
+    onForgetRememberedAccount: () -> Unit = {}
 ) {
     val palette = LocalKchatPalette.current
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -213,7 +224,7 @@ fun AuthScreen(
                     .fillMaxWidth()
                     .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -237,16 +248,116 @@ fun AuthScreen(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(150.dp)
+                        .height(140.dp)
                         .clip(RoundedCornerShape(16.dp))
                 )
 
-                Text(
-                    text = "Sign in with Google for instant cloud messaging, contact discovery, and KCHAT AI.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.muted,
-                    textAlign = TextAlign.Center
-                )
+                if (rememberedAccount != null) {
+                    TechGlassCard(
+                        highlighted = true,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                KchatAvatar(
+                                    name = rememberedAccount.username,
+                                    photoData = null,
+                                    size = 42.dp,
+                                    showOnlineDot = false
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = rememberedAccount.username,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = palette.text,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (rememberedAccount.email.isNotBlank()) {
+                                        Text(
+                                            text = rememberedAccount.email,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = palette.muted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    imageVector = Icons.Default.VerifiedUser,
+                                    contentDescription = "Remembered account",
+                                    tint = palette.onlineGreen,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            if (deviceDisplayName.isNotBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Devices,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "Remembered device · $deviceDisplayName",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.accent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Sign in once with Google — KCHAT keeps your account and device remembered automatically.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.muted,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.panel2.copy(alpha = 0.72f))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Remember account & device",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.text,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Stay signed in without repeated logins",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.muted
+                        )
+                    }
+                    Switch(
+                        checked = rememberAccountAndDevice,
+                        onCheckedChange = onRememberAccountAndDeviceChange,
+                        modifier = Modifier.testTag("remember_account_device_auth_switch")
+                    )
+                }
 
                 if (!errorMessage.isNullOrBlank()) {
                     Text(
@@ -264,8 +375,26 @@ fun AuthScreen(
                     },
                     onAuthError = { msg ->
                         errorMessage = msg
+                    },
+                    buttonText = if (rememberedAccount != null) {
+                        "Continue as ${rememberedAccount.username.substringBefore(' ')}"
+                    } else {
+                        "Continue with Google"
                     }
                 )
+
+                if (rememberedAccount != null) {
+                    TextButton(
+                        onClick = onForgetRememberedAccount,
+                        modifier = Modifier.testTag("forget_remembered_account_button")
+                    ) {
+                        Text(
+                            text = "Forget saved account on this device",
+                            color = palette.muted,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
