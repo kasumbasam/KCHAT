@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Firebase has no OAuth web client yet; sign-in code detects this blank value and fails safely. -->
+    <string name="default_web_client_id" translatable="false"></string>
+</resources>
