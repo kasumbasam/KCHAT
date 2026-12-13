@@ -180,7 +180,17 @@ fun KchatRootApp() {
     }
 
     val user = authUser
-    if (isCheckingSession && user == null) {
+    if (!hasSeenWelcome) {
+        // The welcome screen must be the first screen, even while a saved session is restored.
+        KchatTheme {
+            NeonWelcomeScreen(
+                onContinueToSignIn = {
+                    appPrefs.hasSeenWelcome = true
+                    hasSeenWelcome = true
+                }
+            )
+        }
+    } else if (isCheckingSession && user == null) {
         KchatTheme {
             Box(
                 modifier = Modifier
@@ -193,34 +203,25 @@ fun KchatRootApp() {
         }
     } else if (user == null) {
         KchatTheme {
-            if (!hasSeenWelcome) {
-                NeonWelcomeScreen(
-                    onContinueToSignIn = {
-                        appPrefs.hasSeenWelcome = true
-                        hasSeenWelcome = true
-                    }
-                )
-            } else {
-                AuthScreen(
-                    onAuthSuccess = {
-                        suppressAutoSignInOnce = false
-                        authUser = firebaseAuth.currentUser
-                        rememberedAccount = appPrefs.getPreferredSavedAccount()
-                    },
-                    rememberedAccount = if (rememberAccountAndDevice) rememberedAccount else null,
-                    deviceDisplayName = appPrefs.getDeviceDisplayName(),
-                    rememberAccountAndDevice = rememberAccountAndDevice,
-                    onRememberAccountAndDeviceChange = { enabled ->
-                        appPrefs.rememberAccountAndDevice = enabled
-                        rememberAccountAndDevice = enabled
-                    },
-                    onForgetRememberedAccount = {
-                        appPrefs.clearAllRememberedAccounts()
-                        rememberedAccount = null
-                        forgetSavedCredentialState(context = context, scope = scope)
-                    }
-                )
-            }
+            AuthScreen(
+                onAuthSuccess = {
+                    suppressAutoSignInOnce = false
+                    authUser = firebaseAuth.currentUser
+                    rememberedAccount = appPrefs.getPreferredSavedAccount()
+                },
+                rememberedAccount = if (rememberAccountAndDevice) rememberedAccount else null,
+                deviceDisplayName = appPrefs.getDeviceDisplayName(),
+                rememberAccountAndDevice = rememberAccountAndDevice,
+                onRememberAccountAndDeviceChange = { enabled ->
+                    appPrefs.rememberAccountAndDevice = enabled
+                    rememberAccountAndDevice = enabled
+                },
+                onForgetRememberedAccount = {
+                    appPrefs.clearAllRememberedAccounts()
+                    rememberedAccount = null
+                    forgetSavedCredentialState(context = context, scope = scope)
+                }
+            )
         }
     } else if (!unlockedThisSession && appPrefs.appLockEnabled && appPrefs.appLockPin.length == 4) {
         KchatTheme {
