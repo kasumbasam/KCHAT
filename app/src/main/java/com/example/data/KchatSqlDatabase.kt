@@ -128,6 +128,21 @@ class KchatSqlDatabase private constructor(context: Context) :
         refreshStats()
     }
 
+    /**
+     * Remove only this account's device-contact cache after account deletion.
+     * Other accounts and their locally cached contacts remain untouched.
+     */
+    @Synchronized
+    fun clearAccountSession(ownerUid: String, deviceId: String) {
+        if (ownerUid.isBlank() || deviceId.isBlank()) return
+        writableDatabase.delete(
+            "device_contacts",
+            "owner_uid = ? AND device_id = ?",
+            arrayOf(ownerUid, deviceId)
+        )
+        refreshStats()
+    }
+
     @Synchronized
     fun getAllDeviceContacts(ownerUid: String, deviceId: String): List<CachedDeviceContact> {
         val result = mutableListOf<CachedDeviceContact>()
