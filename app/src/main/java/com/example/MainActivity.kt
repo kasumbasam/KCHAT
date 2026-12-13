@@ -96,7 +96,7 @@ import com.example.ui.SettingsSection
 import com.example.ui.StatusPrivacyDialog
 import com.example.ui.StoryViewerDialog
 import com.example.ui.TextStoryComposerDialog
-import com.example.ui.WelcomeOnboardingScreen
+import com.example.ui.NeonWelcomeScreen
 import com.example.ui.theme.KchatFontOption
 import com.example.ui.theme.KchatTheme
 import com.example.ui.theme.KchatThemeMode
@@ -194,7 +194,7 @@ fun KchatRootApp() {
     } else if (user == null) {
         KchatTheme {
             if (!hasSeenWelcome) {
-                WelcomeOnboardingScreen(
+                NeonWelcomeScreen(
                     onContinueToSignIn = {
                         appPrefs.hasSeenWelcome = true
                         hasSeenWelcome = true
