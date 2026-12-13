@@ -172,9 +172,9 @@ fun KchatRootApp() {
         }
     }
 
-    var hasSeenWelcome by remember {
-        mutableStateOf(appPrefs.hasSeenWelcome || appPrefs.getSavedAccounts().isNotEmpty())
-    }
+    // Always show the native welcome screen at the start of a signed-out app session.
+    // Moving to authentication is handled in-memory; saved-account preferences must not skip welcome.
+    var hasSeenWelcome by remember { mutableStateOf(false) }
     var unlockedThisSession by remember {
         mutableStateOf(!appPrefs.appLockEnabled || appPrefs.appLockPin.length != 4)
     }
