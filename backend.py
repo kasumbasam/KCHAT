@@ -1780,19 +1780,19 @@ def ai_append_sources(answer, rows):
         label, url = match.group(1), match.group(2).rstrip(".,;")
         return match.group(0) if url in approved_urls else label
     answer = re.sub(
-        r"\\[([^\\]]+)\\]\\((https?://[^)\\s]+)\\)",
+        r"\[([^\]]+)\]\((https?://[^)\s]+)\)",
         keep_approved_markdown_link,
         str(answer or "")
     )
     def keep_approved_bare_url(match):
         url = match.group(0).rstrip(".,;)")
         return match.group(0) if url in approved_urls else ""
-    answer = re.sub(r"https?://[^\\s<>]+", keep_approved_bare_url, answer)
-    lines = ["\\n\\n### Sources"]
+    answer = re.sub(r"https?://[^\s<>]+", keep_approved_bare_url, answer)
+    lines = ["\n\n### Sources"]
     for row in rows[:8]:
-        title = row["title"].replace("[", "(").replace("]", ")").replace("\\n", " ")[:180]
+        title = row["title"].replace("[", "(").replace("]", ")").replace("\n", " ")[:180]
         lines.append("- [" + title + "](" + row["url"] + ") — " + row["publisher"][:80] + "; " + (row["published"] or "date unavailable")[:80])
-    return answer.rstrip() + "\\n" + "\\n".join(lines)
+    return answer.rstrip() + "\n" + "\n".join(lines)
 
 def ai_system_message(approved_memories, live_sources=None):
     instructions = (
