@@ -4,13 +4,13 @@ import subprocess
 import tempfile
 
 html = pathlib.Path("index.html").read_text(encoding="utf-8")
-scripts = re.findall(r"<script\\b([^>]*)>(.*?)</script\\s*>", html, re.I | re.S)
+scripts = re.findall(r"<script\b([^>]*)>(.*?)</script\s*>", html, re.I | re.S)
 checked = 0
 with tempfile.TemporaryDirectory() as directory:
     for index, (attrs, body) in enumerate(scripts):
         if not body.strip():
             continue
-        script_type = re.search(r"""\\btype\\s*=\\s*["']([^"']+)["']""", attrs, re.I)
+        script_type = re.search(r""" \btype\s*=\s*["']([^"']+)["'] """.strip(), attrs, re.I)
         if script_type and script_type.group(1).lower() not in ("text/javascript", "application/javascript", "module"):
             continue
         path = pathlib.Path(directory) / f"inline-{index}.js"
