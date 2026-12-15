@@ -454,7 +454,8 @@ private fun AuthenticatedKchatShell(
                             onNewChat = viewModel::startNewAiConversation,
                             onDeleteConversation = viewModel::deleteAiConversation,
                             onAddMemory = viewModel::addAiMemory,
-                            onDeleteMemory = viewModel::deleteAiMemory
+                            onDeleteMemory = viewModel::deleteAiMemory,
+                            onOpenUrl = openExternalOrInAppUrl
                         )
                     }
 

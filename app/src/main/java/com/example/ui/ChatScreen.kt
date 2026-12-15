@@ -818,12 +818,12 @@ fun ChatDetailPane(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = lastNote.answer,
+                    KchatMarkdownText(
+                        markdown = lastNote.answer,
+                        textColor = palette.text,
                         style = MaterialTheme.typography.bodySmall,
-                        color = palette.text,
-                        maxLines = 5,
-                        overflow = TextOverflow.Ellipsis
+                        onOpenUrl = onOpenUrl,
+                        modifier = Modifier.testTag("inline_ai_markdown_answer")
                     )
                 }
             }

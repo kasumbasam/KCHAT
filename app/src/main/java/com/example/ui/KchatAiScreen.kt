@@ -97,7 +97,8 @@ fun KchatAiScreen(
     onNewChat: () -> Unit,
     onDeleteConversation: (String) -> Unit,
     onAddMemory: (String) -> Unit,
-    onDeleteMemory: (String) -> Unit
+    onDeleteMemory: (String) -> Unit,
+    onOpenUrl: (String) -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -311,11 +312,21 @@ fun KchatAiScreen(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                             }
-                            Text(
-                                text = msg.content,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = if (isUser) Color.White else palette.text
-                            )
+                            if (isUser) {
+                                Text(
+                                    text = msg.content,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = Color.White
+                                )
+                            } else {
+                                KchatMarkdownText(
+                                    markdown = msg.content,
+                                    textColor = palette.text,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    onOpenUrl = onOpenUrl,
+                                    modifier = Modifier.testTag("ai_markdown_message")
+                                )
+                            }
                         }
                     }
                 }
@@ -345,10 +356,12 @@ fun KchatAiScreen(
                                         color = palette.accent
                                     )
                                 } else {
-                                    Text(
-                                        text = streamingText,
+                                    KchatMarkdownText(
+                                        markdown = streamingText,
+                                        textColor = palette.text,
                                         style = MaterialTheme.typography.bodyLarge,
-                                        color = palette.text
+                                        onOpenUrl = onOpenUrl,
+                                        modifier = Modifier.testTag("ai_markdown_streaming")
                                     )
                                 }
                             }
