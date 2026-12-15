@@ -7020,7 +7020,7 @@ function renderMessages() {
             const aiBubble = `
                 <div class="message-bubble kchat-ai-chat-bubble" data-ai-message="1" tabindex="0" aria-label="Private KCHAT AI message">
                     <div class="kchat-ai-chat-tag">@KCHAT AI</div>
-                    <div class="message-text kchat-markdown-body">${renderKchatAiMarkdown(message.text || "")}</div>
+                    <div class="message-text kchat-markdown-body">${window.renderKchatAiMarkdown(message.text || "")}</div>
                     <div class="message-meta"><span>${aiClock}</span>${aiStatus}</div>
                 </div>`;
             return `
@@ -9501,6 +9501,7 @@ if (document.readyState === "loading") {
   });
   return blocks.join("");
 }
+window.renderKchatAiMarkdown=renderKchatAiMarkdown;
 function addBubble(role,text){const bubble=document.createElement("div");bubble.className=role==="user"?"kchat-ai-user-message":"kchat-ai-assistant-message";const content=document.createElement("div");if(role==="assistant"){content.className="kchat-markdown-body";content.innerHTML=renderKchatAiMarkdown(text);}else{content.textContent=text;content.style.whiteSpace="pre-wrap";}content.style.overflowWrap="anywhere";bubble.appendChild(content);if(role==="user"&&text.trim()){const remember=document.createElement("button");remember.type="button";remember.textContent="Remember";remember.title="Save this detail to your private KCHAT AI memory";remember.style.cssText="display:block;margin-top:7px;padding:3px 8px;border:1px solid currentColor;border-radius:12px;background:transparent;color:inherit;font-size:11px;opacity:.8;cursor:pointer";remember.addEventListener("click",async()=>{remember.disabled=true;try{const saved=await apiRequest("/api/ai/memories",{method:"POST",body:JSON.stringify({memory:text.slice(0,500)})});if(!saved?.success)throw new Error(saved?.error||"Could not save memory.");remember.textContent="Saved to memory";setStatus("This detail is now saved to your private KCHAT AI memory.",false);}catch(error){remember.disabled=false;setStatus(error.message||"Could not save memory.",true);}});bubble.appendChild(remember);}messages.appendChild(bubble);messages.scrollTop=messages.scrollHeight;return bubble;}
  function setStatus(text,isError){if(note){note.textContent=text;note.style.color=isError?"#ff647c":"";}}
  function lock(value){sending=value;const send=form.querySelector('button[type="submit"]');if(send)send.disabled=value;if(newChatButton)newChatButton.disabled=value;}
