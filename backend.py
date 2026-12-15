@@ -1759,7 +1759,8 @@ def ai_live_sources_are_sufficient(rows, question):
         host for host in publishers
         if host not in {"news.google.com", "google.com", "bing.com", "www.bing.com"}
     }
-    return len(publishers) >= 2
+    required_publishers = 2 if AI_HIGH_STAKES_QUERY_RE.search(str(question or "")) else 1
+    return len(publishers) >= required_publishers
 
 def ai_sources_context(rows):
     if not rows:
@@ -1772,11 +1773,26 @@ def ai_sources_context(rows):
 def ai_append_sources(answer, rows):
     if not rows:
         return answer
-    lines = ["\n\n### Sources"]
+    # The model may suggest citations, but only URLs returned by our retrieval
+    # layer are allowed to remain clickable in a current-information answer.
+    approved_urls = {str(row.get("url", "")).strip() for row in rows if row.get("url")}
+    def keep_approved_markdown_link(match):
+        label, url = match.group(1), match.group(2).rstrip(".,;")
+        return match.group(0) if url in approved_urls else label
+    answer = re.sub(
+        r"\\[([^\\]]+)\\]\\((https?://[^)\\s]+)\\)",
+        keep_approved_markdown_link,
+        str(answer or "")
+    )
+    def keep_approved_bare_url(match):
+        url = match.group(0).rstrip(".,;)")
+        return match.group(0) if url in approved_urls else ""
+    answer = re.sub(r"https?://[^\\s<>]+", keep_approved_bare_url, answer)
+    lines = ["\\n\\n### Sources"]
     for row in rows[:8]:
-        title = row["title"].replace("[", "(").replace("]", ")").replace("\n", " ")[:180]
+        title = row["title"].replace("[", "(").replace("]", ")").replace("\\n", " ")[:180]
         lines.append("- [" + title + "](" + row["url"] + ") — " + row["publisher"][:80] + "; " + (row["published"] or "date unavailable")[:80])
-    return answer.rstrip() + "\n" + "\n".join(lines)
+    return answer.rstrip() + "\\n" + "\\n".join(lines)
 
 def ai_system_message(approved_memories, live_sources=None):
     instructions = (
