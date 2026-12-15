@@ -1,15 +1,15 @@
-name: KCHAT Website AI Verification
+name: KCHAT Website Verification
 
 on:
   push:
     branches:
-      - feature/kchat-five-updates
+      - website
   pull_request:
     branches:
-      - main
+      - website
 
 jobs:
-  website-ai:
+  website:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
