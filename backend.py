@@ -1788,7 +1788,7 @@ def ai_append_sources(answer, rows):
         url = match.group(0).rstrip(".,;)")
         return match.group(0) if url in approved_urls else ""
     answer = re.sub(r"https?://[^\s<>]+", keep_approved_bare_url, answer)
-    lines = ["\n\n### Sources"]
+    lines = ["\n\n### Sources\n"]
     for row in rows[:8]:
         title = row["title"].replace("[", "(").replace("]", ")").replace("\n", " ")[:180]
         lines.append("- [" + title + "](" + row["url"] + ") — " + row["publisher"][:80] + "; " + (row["published"] or "date unavailable")[:80])
