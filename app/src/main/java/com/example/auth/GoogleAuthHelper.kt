@@ -39,24 +39,78 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
 import com.example.ui.theme.LocalKchatPalette
+import com.example.util.AppPreferencesStore
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
 private const val TAG = "KchatAuth"
 
-typealias KchatAuthUser = FirebaseUser
+data class KchatAuthUser(
+    val uid: String,
+    val displayName: String? = null,
+    val email: String? = null
+)
+
+fun FirebaseUser.toKchatAuthUser(): KchatAuthUser = KchatAuthUser(
+    uid = uid,
+    displayName = displayName,
+    email = email
+)
+
+fun isFirebaseConfigured(context: Context): Boolean =
+    runCatching { FirebaseApp.getApps(context.applicationContext).isNotEmpty() }.getOrDefault(false)
+
+object LocalAuthSession {
+    private val _currentUser = MutableStateFlow<KchatAuthUser?>(null)
+    val currentUser: StateFlow<KchatAuthUser?> = _currentUser.asStateFlow()
+
+    fun setLocalUser(user: KchatAuthUser?) {
+        _currentUser.value = user
+    }
+
+    fun signInLocalDemo(context: Context, switchAccount: Boolean = false): KchatAuthUser {
+        val prefs = AppPreferencesStore(context.applicationContext)
+        val saved = if (!switchAccount) prefs.getPreferredSavedAccount() else null
+        val user = if (saved != null && !switchAccount) {
+            KchatAuthUser(
+                uid = saved.uid,
+                displayName = saved.username.ifBlank { "KCHAT User" },
+                email = saved.email.ifBlank { "kchat.local@example.com" }
+            )
+        } else if (switchAccount) {
+            val altId = "local_kchat_user_${(prefs.getSavedAccounts().size + 1)}"
+            KchatAuthUser(
+                uid = altId,
+                displayName = "KCHAT Guest ${prefs.getSavedAccounts().size + 1}",
+                email = "$altId@example.com"
+            )
+        } else {
+            KchatAuthUser(
+                uid = "local_kchat_user",
+                displayName = "KCHAT User",
+                email = "kchat.local@example.com"
+            )
+        }
+        _currentUser.value = user
+        return user
+    }
+}
 
 tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -72,6 +126,17 @@ fun attemptAutoSignIn(
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope
 ) {
+    if (!isFirebaseConfigured(context)) {
+        if (LocalAuthSession.currentUser.value != null) {
+            onAuthSuccess()
+        } else if (rememberAccountAndDevice && AppPreferencesStore(context).getPreferredSavedAccount() != null) {
+            LocalAuthSession.signInLocalDemo(context)
+            onAuthSuccess()
+        } else {
+            onUnauthenticated()
+        }
+        return
+    }
     if (Firebase.auth.currentUser != null) {
         onAuthSuccess()
         return
@@ -128,6 +193,11 @@ fun onGoogleSignInClicked(
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
 ) {
+    if (!isFirebaseConfigured(context)) {
+        LocalAuthSession.signInLocalDemo(context)
+        onAuthSuccess()
+        return
+    }
     val activity = context.findActivity() ?: run {
         onAuthError("Unable to launch Google Sign-In without an Activity context")
         return
@@ -174,6 +244,11 @@ fun onAddAnotherAccountClicked(
     onAuthError: (String) -> Unit,
     scope: CoroutineScope
 ) {
+    if (!isFirebaseConfigured(context)) {
+        LocalAuthSession.signInLocalDemo(context, switchAccount = true)
+        onAuthSuccess()
+        return
+    }
     val credentialManager = CredentialManager.create(context)
     scope.launch {
         try {
@@ -203,6 +278,10 @@ fun forgetSavedCredentialState(
     scope: CoroutineScope,
     onComplete: () -> Unit = {}
 ) {
+    if (!isFirebaseConfigured(context)) {
+        onComplete()
+        return
+    }
     val credentialManager = CredentialManager.create(context)
     scope.launch {
         withContext(NonCancellable) {
@@ -224,6 +303,19 @@ fun signOut(
     onBeforeSignOut: suspend () -> Unit = {},
     onSignOutComplete: () -> Unit = {}
 ) {
+    if (!isFirebaseConfigured(context)) {
+        scope.launch {
+            withContext(NonCancellable) {
+                try {
+                    onBeforeSignOut()
+                } catch (_: Exception) {
+                }
+                LocalAuthSession.setLocalUser(null)
+                onSignOutComplete()
+            }
+        }
+        return
+    }
     val credentialManager = CredentialManager.create(context)
     scope.launch {
         withContext(NonCancellable) {

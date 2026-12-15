@@ -98,7 +98,8 @@ fun KchatAiScreen(
     onDeleteConversation: (String) -> Unit,
     onAddMemory: (String) -> Unit,
     onDeleteMemory: (String) -> Unit,
-    onOpenUrl: (String) -> Unit = {}
+    onOpenUrl: (String) -> Unit = {},
+    showFirebaseNotice: Boolean = false
 ) {
     BackHandler(onBack = onBack)
 
@@ -174,6 +175,23 @@ fun KchatAiScreen(
         }
 
         HorizontalDivider(color = palette.border)
+
+        if (showFirebaseNotice) {
+            Surface(
+                color = palette.panel2,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("ai_firebase_notice")
+            ) {
+                Text(
+                    text = "Sample AI mode — live Gemini AI features require Firebase.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.accent,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                )
+            }
+            HorizontalDivider(color = palette.border)
+        }
 
         if (messages.isEmpty() && streamingText.isBlank() && aiImageState == null) {
             // Welcome state matching screenshot 5

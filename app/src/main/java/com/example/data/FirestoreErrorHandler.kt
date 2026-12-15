@@ -18,8 +18,11 @@ enum class OperationType(val value: String) {
 }
 
 fun handleFirestoreError(exception: Throwable, operationType: OperationType, path: String?): String {
-    val auth = Firebase.auth
-    val currentUser = auth.currentUser
+    val currentUser = runCatching {
+        if (com.google.firebase.FirebaseApp.getApps(com.google.firebase.FirebaseApp.getInstance().applicationContext).isNotEmpty()) {
+            Firebase.auth.currentUser
+        } else null
+    }.getOrNull()
     val causes = generateSequence(exception) { it.cause }
     val firestoreException = causes.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
     val rootError = firestoreException

@@ -57,12 +57,16 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.ai.FirebaseAiRepository
+import com.example.ai.PlaceholderAiRepository
 import com.example.auth.KchatAuthUser
+import com.example.auth.LocalAuthSession
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.findActivity
 import com.example.auth.forgetSavedCredentialState
+import com.example.auth.isFirebaseConfigured
 import com.example.auth.onAddAnotherAccountClicked
 import com.example.auth.signOut
+import com.example.auth.toKchatAuthUser
 import com.example.data.KchatRepository
 import com.example.data.KchatSocialRepository
 import com.example.data.PublicProfile
@@ -130,36 +134,59 @@ fun KchatRootApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val appPrefs = remember(context) { AppPreferencesStore(context.applicationContext) }
-    val firebaseAuth = remember { Firebase.auth }
+    val firebaseReady = remember(context) { isFirebaseConfigured(context) }
+    val firebaseAuth = remember(firebaseReady) { if (firebaseReady) Firebase.auth else null }
+    val localAuthUser by LocalAuthSession.currentUser.collectAsStateWithLifecycle()
 
-    var authUser by remember { mutableStateOf(firebaseAuth.currentUser) }
+    var authUser by remember {
+        mutableStateOf(
+            if (firebaseReady) firebaseAuth?.currentUser?.toKchatAuthUser()
+            else localAuthUser
+        )
+    }
     var rememberAccountAndDevice by remember { mutableStateOf(appPrefs.rememberAccountAndDevice) }
     var rememberedAccount by remember { mutableStateOf(appPrefs.getPreferredSavedAccount()) }
     var suppressAutoSignInOnce by remember { mutableStateOf(false) }
     var isCheckingSession by remember {
-        mutableStateOf(firebaseAuth.currentUser == null && appPrefs.rememberAccountAndDevice)
+        mutableStateOf(authUser == null && appPrefs.rememberAccountAndDevice)
     }
 
-    DisposableEffect(firebaseAuth) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            authUser = auth.currentUser
-            if (auth.currentUser != null) {
+    LaunchedEffect(firebaseReady, localAuthUser) {
+        if (!firebaseReady) {
+            authUser = localAuthUser
+            if (localAuthUser != null) {
                 isCheckingSession = false
                 suppressAutoSignInOnce = false
                 rememberedAccount = appPrefs.getPreferredSavedAccount()
             }
         }
-        firebaseAuth.addAuthStateListener(listener)
-        onDispose { firebaseAuth.removeAuthStateListener(listener) }
+    }
+
+    DisposableEffect(firebaseAuth) {
+        val authInstance = firebaseAuth
+        if (authInstance == null) {
+            onDispose { }
+        } else {
+            val listener = FirebaseAuth.AuthStateListener { auth ->
+                authUser = auth.currentUser?.toKchatAuthUser()
+                if (auth.currentUser != null) {
+                    isCheckingSession = false
+                    suppressAutoSignInOnce = false
+                    rememberedAccount = appPrefs.getPreferredSavedAccount()
+                }
+            }
+            authInstance.addAuthStateListener(listener)
+            onDispose { authInstance.removeAuthStateListener(listener) }
+        }
     }
 
     LaunchedEffect(Unit) {
-        if (firebaseAuth.currentUser == null && appPrefs.rememberAccountAndDevice && !suppressAutoSignInOnce) {
+        if (authUser == null && appPrefs.rememberAccountAndDevice && !suppressAutoSignInOnce) {
             attemptAutoSignIn(
                 context = context,
                 rememberAccountAndDevice = true,
                 onAuthSuccess = {
-                    authUser = firebaseAuth.currentUser
+                    authUser = if (firebaseReady) firebaseAuth?.currentUser?.toKchatAuthUser() else LocalAuthSession.currentUser.value
                     isCheckingSession = false
                 },
                 onUnauthenticated = {
@@ -206,7 +233,7 @@ fun KchatRootApp() {
             AuthScreen(
                 onAuthSuccess = {
                     suppressAutoSignInOnce = false
-                    authUser = firebaseAuth.currentUser
+                    authUser = if (firebaseReady) firebaseAuth?.currentUser?.toKchatAuthUser() else LocalAuthSession.currentUser.value
                     rememberedAccount = appPrefs.getPreferredSavedAccount()
                 },
                 rememberedAccount = if (rememberAccountAndDevice) rememberedAccount else null,
@@ -260,6 +287,7 @@ private fun AuthenticatedKchatShell(
     val scope = rememberCoroutineScope()
     val outbox = remember(context) { PendingOutboxTracker(context.applicationContext) }
     val networkAdapter = remember(context) { KchatNetworkAdapter(context.applicationContext) }
+    val firebaseReady = remember(context) { isFirebaseConfigured(context) }
     val viewModel: KchatViewModel = viewModel(
         key = firebaseUser.uid,
         factory = viewModelFactory {
@@ -269,7 +297,7 @@ private fun AuthenticatedKchatShell(
                     appContext = context.applicationContext,
                     repo = KchatRepository(context.applicationContext),
                     socialRepo = KchatSocialRepository(context.applicationContext),
-                    aiService = FirebaseAiRepository(),
+                    aiService = if (firebaseReady) FirebaseAiRepository() else PlaceholderAiRepository(),
                     outbox = outbox,
                     appPrefs = appPrefs,
                     networkAdapter = networkAdapter
@@ -455,7 +483,8 @@ private fun AuthenticatedKchatShell(
                             onDeleteConversation = viewModel::deleteAiConversation,
                             onAddMemory = viewModel::addAiMemory,
                             onDeleteMemory = viewModel::deleteAiMemory,
-                            onOpenUrl = openExternalOrInAppUrl
+                            onOpenUrl = openExternalOrInAppUrl,
+                            showFirebaseNotice = !firebaseReady
                         )
                     }
 

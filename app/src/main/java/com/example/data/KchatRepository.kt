@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.example.R
 import com.example.auth.KchatAuthUser
+import com.example.auth.isFirebaseConfigured
 import com.example.util.DeviceContactsHelper
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -22,11 +23,14 @@ import java.util.UUID
 class KchatRepository(context: Context) {
 
     private val appContext = context.applicationContext
+    private val useFirebase: Boolean
+        get() = isFirebaseConfigured(appContext)
     private val db: FirebaseFirestore by lazy {
         KchatFirestoreProvider.getDatabase(appContext)
     }
 
     suspend fun syncCloudConnection(): Result<Unit> = runCatching {
+        if (!useFirebase) return@runCatching
         db.enableNetwork().await()
         db.waitForPendingWrites().await()
         Unit
@@ -57,6 +61,10 @@ class KchatRepository(context: Context) {
         val cleanUsername = rawName.take(40)
         val appPrefs = com.example.util.AppPreferencesStore(appContext)
         val trustedDeviceLabel = appPrefs.getTrustedDeviceLabel()
+        if (!useFirebase) {
+            LocalKchatStore.ensureUserInitialized(user, trustedDeviceLabel)
+            return@runCatching
+        }
         val deviceTagToken = "[${appPrefs.deviceId.take(4).uppercase()}]"
 
         val userRef = db.collection("users").document(uid)
@@ -154,6 +162,10 @@ class KchatRepository(context: Context) {
     }
 
     suspend fun removeLinkedDevice(uid: String, currentDevices: List<String>, deviceToRemove: String): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.removeLinkedDevice(uid, currentDevices, deviceToRemove)
+            return@runCatching
+        }
         val next = currentDevices.filter { it != deviceToRemove }.take(10)
         db.collection("users").document(uid).update(
             mapOf(
@@ -167,27 +179,31 @@ class KchatRepository(context: Context) {
     }
 
     fun observeUserAccount(uid: String): Flow<UserAccount?> =
-        db.collection("users").document(uid).snapshots().map { snap ->
+        if (!useFirebase) LocalKchatStore.observeUserAccount(uid)
+        else db.collection("users").document(uid).snapshots().map { snap ->
             if (!snap.exists()) null
             else snap.toObject(UserAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         }
 
     fun observePublicProfiles(): Flow<List<PublicProfile>> =
-        db.collection("profiles").snapshots().map { qs ->
+        if (!useFirebase) LocalKchatStore.observePublicProfiles()
+        else db.collection("profiles").snapshots().map { qs ->
             qs.documents.mapNotNull { doc ->
                 doc.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             }.sortedBy { it.usernameLower }
         }
 
     fun observeContacts(uid: String): Flow<List<ContactEntry>> =
-        db.collection("users").document(uid).collection("contacts").snapshots().map { qs ->
+        if (!useFirebase) LocalKchatStore.observeContacts(uid)
+        else db.collection("users").document(uid).collection("contacts").snapshots().map { qs ->
             qs.documents.mapNotNull { doc ->
                 doc.toObject(ContactEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             }.sortedBy { it.contactUsername.lowercase() }
         }
 
     fun observePrivateChats(uid: String): Flow<List<PrivateChat>> =
-        db.collection("chats")
+        if (!useFirebase) LocalKchatStore.observePrivateChats(uid)
+        else db.collection("chats")
             .whereArrayContains("participantUids", uid)
             .snapshots()
             .map { qs ->
@@ -197,7 +213,8 @@ class KchatRepository(context: Context) {
             }
 
     fun observePrivateMessages(chatId: String, uid: String): Flow<List<PrivateMessage>> =
-        db.collection("chats").document(chatId).collection("messages")
+        if (!useFirebase) LocalKchatStore.observePrivateMessages(chatId, uid)
+        else db.collection("chats").document(chatId).collection("messages")
             .whereArrayContains("participantUids", uid)
             .snapshots()
             .map { qs ->
@@ -211,7 +228,8 @@ class KchatRepository(context: Context) {
             }
 
     fun observeGroups(uid: String): Flow<List<ChatGroup>> =
-        db.collection("groups")
+        if (!useFirebase) LocalKchatStore.observeGroups(uid)
+        else db.collection("groups")
             .whereArrayContains("memberUids", uid)
             .snapshots()
             .map { qs ->
@@ -221,7 +239,8 @@ class KchatRepository(context: Context) {
             }
 
     fun observeGroupMessages(groupId: String, uid: String): Flow<List<GroupMessage>> =
-        db.collection("groups").document(groupId).collection("messages")
+        if (!useFirebase) LocalKchatStore.observeGroupMessages(groupId, uid)
+        else db.collection("groups").document(groupId).collection("messages")
             .whereArrayContains("memberUids", uid)
             .snapshots()
             .map { qs ->
@@ -231,6 +250,7 @@ class KchatRepository(context: Context) {
             }
 
     suspend fun findProfilesByPhoneHashes(hashes: List<String>): Result<Map<String, PublicProfile>> = runCatching {
+        if (!useFirebase) return@runCatching emptyMap()
         val unique = hashes.distinct().filter { it.matches(Regex("^[0-9a-f]{64}$")) }
         if (unique.isEmpty()) return@runCatching emptyMap()
 
@@ -296,6 +316,10 @@ class KchatRepository(context: Context) {
         photoData: String? = null,
         clearPhoto: Boolean = false
     ): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.updateProfile(uid, username, about, phoneNumber, photoData, clearPhoto)
+            return@runCatching
+        }
         val cleanName = username.trim().take(40).ifBlank { "KCHAT User" }
         val cleanAbout = about.trim().take(500)
         val cleanPhone = phoneNumber.trim().take(30)
@@ -360,6 +384,10 @@ class KchatRepository(context: Context) {
 
     suspend fun updateOnlinePresence(uid: String, online: Boolean, lastSeenLabel: String = "Online"): Result<Unit> =
         runCatching {
+            if (!useFirebase) {
+                LocalKchatStore.updateOnlinePresence(uid, online, lastSeenLabel)
+                return@runCatching
+            }
             db.collection("profiles").document(uid).update(
                 mapOf(
                     "onlineStatus" to online,
@@ -374,6 +402,10 @@ class KchatRepository(context: Context) {
 
     suspend fun updateUserFields(uid: String, updates: Map<String, Any>): Result<Unit> = runCatching {
         if (updates.isEmpty()) return@runCatching
+        if (!useFirebase) {
+            LocalKchatStore.updateUserFields(uid, updates)
+            return@runCatching
+        }
         val payload = updates.toMutableMap()
         payload["updatedAt"] = FieldValue.serverTimestamp()
         db.collection("users").document(uid).update(payload).await()
@@ -390,6 +422,7 @@ class KchatRepository(context: Context) {
     }
 
     suspend fun generateRecoveryHint(uid: String): Result<String> = runCatching {
+        if (!useFirebase) return@runCatching LocalKchatStore.generateRecoveryHint(uid)
         val code = "KCHAT-${UUID.randomUUID().toString().take(8).uppercase()}"
         val hint = "Code ending in ${code.takeLast(4)} (saved)"
         db.collection("users").document(uid).update(
@@ -417,6 +450,13 @@ class KchatRepository(context: Context) {
         customWallpaperData: String? = null,
         disappearingSeconds: Long? = null
     ): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.addOrUpdateContact(
+                ownerUid, targetProfile, pinned, hidden, muted, favorite, blocked,
+                listTag, theme, wallpaper, customWallpaperData, disappearingSeconds
+            )
+            return@runCatching
+        }
         val ref = db.collection("users").document(ownerUid).collection("contacts").document(targetProfile.userId)
         val snap = ref.get().await()
         val cur = if (snap.exists()) {
@@ -469,6 +509,10 @@ class KchatRepository(context: Context) {
     }
 
     suspend fun removeContact(ownerUid: String, contactUid: String): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.removeContact(ownerUid, contactUid)
+            return@runCatching
+        }
         db.collection("users").document(ownerUid).collection("contacts").document(contactUid).delete().await()
         Unit
     }.onFailure { e ->
@@ -487,6 +531,12 @@ class KchatRepository(context: Context) {
         replyTo: PrivateMessage? = null,
         disappearingSeconds: Long = 0L
     ): Result<String> = runCatching {
+        if (!useFirebase) {
+            return@runCatching LocalKchatStore.sendPrivateMessage(
+                senderUid, senderName, recipientUid, recipientName, text,
+                messageType, mediaData, mediaName, replyTo, disappearingSeconds
+            )
+        }
         val chatId = deterministicChatId(senderUid, recipientUid)
         val msgId = UUID.randomUUID().toString()
         val pair = listOf(
@@ -565,6 +615,10 @@ class KchatRepository(context: Context) {
 
     suspend fun markIncomingMessagesRead(chatId: String, currentUid: String, sendReadReceipts: Boolean): Result<Unit> =
         runCatching {
+            if (!useFirebase) {
+                LocalKchatStore.markIncomingMessagesRead(chatId, currentUid, sendReadReceipts)
+                return@runCatching
+            }
             val targetStatus = if (sendReadReceipts) "read" else "delivered"
             val chatRef = db.collection("chats").document(chatId)
             val qs = chatRef.collection("messages")
@@ -604,6 +658,10 @@ class KchatRepository(context: Context) {
         markIncomingMessagesRead(chatId = chatId, currentUid = currentUid, sendReadReceipts = false)
 
     suspend fun editPrivateMessage(chatId: String, messageId: String, newText: String): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.editPrivateMessage(chatId, messageId, newText)
+            return@runCatching
+        }
         db.collection("chats").document(chatId).collection("messages").document(messageId)
             .update(
                 mapOf(
@@ -618,6 +676,10 @@ class KchatRepository(context: Context) {
     }
 
     suspend fun revokePrivateMessage(chatId: String, messageId: String): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.revokePrivateMessage(chatId, messageId)
+            return@runCatching
+        }
         val chatRef = db.collection("chats").document(chatId)
         chatRef.collection("messages").document(messageId)
             .update(
@@ -639,6 +701,10 @@ class KchatRepository(context: Context) {
     }
 
     suspend fun hidePrivateMessageForMe(chatId: String, messageId: String, uid: String): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.hidePrivateMessageForMe(chatId, messageId, uid)
+            return@runCatching
+        }
         db.collection("chats").document(chatId).collection("messages").document(messageId)
             .update(
                 mapOf(
@@ -652,6 +718,10 @@ class KchatRepository(context: Context) {
     }
 
     suspend fun togglePinPrivateMessage(chatId: String, message: PrivateMessage): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.togglePinPrivateMessage(chatId, message)
+            return@runCatching
+        }
         val nextPin = !message.pinned
         val chatRef = db.collection("chats").document(chatId)
         chatRef.collection("messages").document(message.id)
@@ -670,6 +740,10 @@ class KchatRepository(context: Context) {
     }
 
     suspend fun toggleStarPrivateMessage(chatId: String, message: PrivateMessage): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.toggleStarPrivateMessage(chatId, message)
+            return@runCatching
+        }
         db.collection("chats").document(chatId).collection("messages").document(message.id)
             .update(mapOf("starred" to !message.starred, "updatedAt" to FieldValue.serverTimestamp()))
             .await()
@@ -679,6 +753,10 @@ class KchatRepository(context: Context) {
     }
 
     suspend fun clearPrivateChatForMe(chatId: String, uid: String): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.clearPrivateChatForMe(chatId, uid)
+            return@runCatching
+        }
         val qs = db.collection("chats").document(chatId).collection("messages")
             .whereArrayContains("participantUids", uid)
             .get()
@@ -709,6 +787,7 @@ class KchatRepository(context: Context) {
         groupName: String,
         members: List<PublicProfile>
     ): Result<String> = runCatching {
+        if (!useFirebase) return@runCatching LocalKchatStore.createGroup(creatorUid, creatorName, groupName, members)
         val cleanName = groupName.trim().take(40)
         require(cleanName.length >= 2) { "Group name must be at least 2 characters" }
         val groupId = UUID.randomUUID().toString()
@@ -737,6 +816,10 @@ class KchatRepository(context: Context) {
     }
 
     suspend fun updateGroupDetails(groupId: String, name: String, description: String): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.updateGroupDetails(groupId, name, description)
+            return@runCatching
+        }
         val cleanName = name.trim().take(40)
         require(cleanName.length >= 2) { "Group name must be at least 2 characters" }
         db.collection("groups").document(groupId).update(
@@ -752,6 +835,10 @@ class KchatRepository(context: Context) {
     }
 
     suspend fun addMembersToGroup(group: ChatGroup, newMembers: List<PublicProfile>): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.addMembersToGroup(group, newMembers)
+            return@runCatching
+        }
         val existingSet = group.memberUids.toSet()
         val toAdd = newMembers.filter { it.userId !in existingSet }
         val availableSlots = (5000 - group.memberUids.size).coerceAtLeast(0)
@@ -773,6 +860,10 @@ class KchatRepository(context: Context) {
     }
 
     suspend fun startOrJoinGroupVoiceChat(group: ChatGroup, uid: String, starterName: String): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.startOrJoinGroupVoiceChat(group, uid, starterName)
+            return@runCatching
+        }
         val participants = (group.voiceChatParticipantUids + uid).distinct().take(5000)
         val startedBy = if (group.voiceChatActive && group.voiceChatStartedBy.isNotBlank()) {
             group.voiceChatStartedBy
@@ -791,6 +882,10 @@ class KchatRepository(context: Context) {
     }
 
     suspend fun leaveGroupVoiceChat(group: ChatGroup, uid: String): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.leaveGroupVoiceChat(group, uid)
+            return@runCatching
+        }
         val remaining = group.voiceChatParticipantUids.filter { it != uid }
         db.collection("groups").document(group.id).update(
             mapOf(
@@ -806,6 +901,10 @@ class KchatRepository(context: Context) {
     }
 
     suspend fun updateGroupTheme(groupId: String, theme: String, wallpaper: String): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.updateGroupTheme(groupId, theme, wallpaper)
+            return@runCatching
+        }
         db.collection("groups").document(groupId).update(
             mapOf(
                 "theme" to theme.take(30).ifBlank { "default" },
@@ -828,6 +927,10 @@ class KchatRepository(context: Context) {
         mediaName: String? = null,
         replyTo: GroupMessage? = null
     ): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.sendGroupMessage(group, senderUid, senderName, text, messageType, mediaData, mediaName, replyTo)
+            return@runCatching
+        }
         val msgId = UUID.randomUUID().toString()
         val preview = when (messageType) {
             "image" -> if (text.isNotBlank()) "Photo · ${text.take(80)}" else "Photo"
@@ -868,6 +971,10 @@ class KchatRepository(context: Context) {
     }
 
     suspend fun editGroupMessage(groupId: String, messageId: String, newText: String): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.editGroupMessage(groupId, messageId, newText)
+            return@runCatching
+        }
         db.collection("groups").document(groupId).collection("messages").document(messageId)
             .update(
                 mapOf(
@@ -882,6 +989,10 @@ class KchatRepository(context: Context) {
     }
 
     suspend fun revokeGroupMessage(groupId: String, messageId: String): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.revokeGroupMessage(groupId, messageId)
+            return@runCatching
+        }
         db.collection("groups").document(groupId).collection("messages").document(messageId)
             .update(
                 mapOf(
@@ -896,6 +1007,10 @@ class KchatRepository(context: Context) {
     }
 
     suspend fun togglePinGroupMessage(groupId: String, message: GroupMessage): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.togglePinGroupMessage(groupId, message)
+            return@runCatching
+        }
         val nextPin = !message.pinned
         val grpRef = db.collection("groups").document(groupId)
         grpRef.collection("messages").document(message.id)
@@ -913,6 +1028,10 @@ class KchatRepository(context: Context) {
     }
 
     suspend fun toggleStarGroupMessage(groupId: String, message: GroupMessage): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.toggleStarGroupMessage(groupId, message)
+            return@runCatching
+        }
         db.collection("groups").document(groupId).collection("messages").document(message.id)
             .update(mapOf("starred" to !message.starred, "updatedAt" to FieldValue.serverTimestamp()))
             .await()
@@ -922,6 +1041,10 @@ class KchatRepository(context: Context) {
     }
 
     suspend fun deleteAccountData(uid: String): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.deleteAccountData(uid)
+            return@runCatching
+        }
         val userRef = db.collection("users").document(uid)
         val phone = runCatching { userRef.get().await().getString("phoneNumber").orEmpty() }.getOrDefault("")
         DeviceContactsHelper.buildPhoneHashes(phone).forEach { hash ->

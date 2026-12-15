@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.auth.GoogleSignInButton
 import com.example.auth.PhoneSignInSection
+import com.example.auth.isFirebaseConfigured
 import com.example.ui.theme.LocalKchatPalette
 import com.example.util.SavedAccountSummary
 
@@ -197,6 +198,8 @@ fun AuthScreen(
     onRememberAccountAndDeviceChange: (Boolean) -> Unit = {},
     onForgetRememberedAccount: () -> Unit = {}
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val firebaseReady = remember(context) { isFirebaseConfigured(context) }
     val palette = LocalKchatPalette.current
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
@@ -416,7 +419,11 @@ fun AuthScreen(
                 ) {
                     Icon(Icons.Default.Security, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
                     Text(
-                        text = "Protected by Firebase Authentication & App Check",
+                        text = if (firebaseReady) {
+                            "Protected by Firebase Authentication & App Check"
+                        } else {
+                            "Local preview mode — enable Firebase for cloud sync & live AI"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.muted,
                         textAlign = TextAlign.Center

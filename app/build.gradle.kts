@@ -2,7 +2,8 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
-    alias(libs.plugins.google.services)
+    // Google Services plugin requires app/google-services.json (Firebase setup declined)
+    // alias(libs.plugins.google.services)
 }
 
 android {

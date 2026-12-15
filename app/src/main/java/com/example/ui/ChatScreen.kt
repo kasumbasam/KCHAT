@@ -811,6 +811,13 @@ fun ChatDetailPane(
                         }
                     }
                     val lastNote = inlineAiNotes.last()
+                    if (lastNote.answer.contains("[Sample AI Response")) {
+                        Text(
+                            text = "Sample AI mode — live Gemini AI features require Firebase.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent
+                        )
+                    }
                     Text(
                         text = "Q: ${lastNote.question}",
                         style = MaterialTheme.typography.labelSmall,

@@ -360,3 +360,53 @@ class FirebaseAiRepository(
         }
     }
 }
+
+class PlaceholderAiRepository : AiRepository {
+    override suspend fun streamAssistantReply(
+        prompt: String,
+        historyPairs: List<Pair<String, String>>,
+        memories: List<String>,
+        chatScopeLabel: String?,
+        onChunk: (String) -> Unit
+    ): String {
+        val cleanPrompt = prompt.trim().take(240)
+        val scopeNote = if (!chatScopeLabel.isNullOrBlank()) " inside **$chatScopeLabel**" else ""
+        val memoryNote = if (memories.isNotEmpty()) {
+            "\n- Active local memories loaded: **${memories.size}**"
+        } else ""
+        val sampleResponse = buildString {
+            appendLine("**[Sample AI Response — Firebase Required]**")
+            appendLine()
+            appendLine("Live Gemini AI responses and web verification$scopeNote require Firebase AI Logic to be enabled in AI Studio.")
+            appendLine()
+            appendLine("- **Your prompt:** \"$cleanPrompt\"$memoryNote")
+            appendLine("- **Status:** Running in local placeholder mode (no Firebase project or API key configured).")
+            appendLine("- **Next step:** Enable Firebase setup in AI Studio to connect live Gemini models.")
+        }.trim()
+        onChunk(sampleResponse)
+        return sampleResponse
+    }
+
+    override suspend fun generateImage(prompt: String): Bitmap {
+        val width = 512
+        val height = 512
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bitmap)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        val seed = prompt.hashCode()
+        val c1 = android.graphics.Color.rgb(10 + (seed and 0x1F), 25 + ((seed shr 5) and 0x3F), 64 + ((seed shr 11) and 0x5F))
+        val c2 = android.graphics.Color.rgb(0, 160 + ((seed shr 3) and 0x4F), 210 + ((seed shr 7) and 0x2F))
+        paint.shader = android.graphics.LinearGradient(
+            0f, 0f, width.toFloat(), height.toFloat(),
+            c1, c2, android.graphics.Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+        paint.shader = null
+        paint.color = android.graphics.Color.argb(180, 255, 255, 255)
+        paint.textSize = 24f
+        paint.textAlign = android.graphics.Paint.Align.CENTER
+        canvas.drawText("Sample AI Image (Firebase Required)", width / 2f, height / 2f, paint)
+        return bitmap
+    }
+}
+

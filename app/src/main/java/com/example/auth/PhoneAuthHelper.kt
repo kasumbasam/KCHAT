@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -21,11 +22,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.LocalKchatPalette
 import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.PhoneAuthCredential
 import com.google.firebase.auth.PhoneAuthOptions
 import com.google.firebase.auth.PhoneAuthProvider
@@ -40,6 +39,7 @@ fun PhoneSignInSection(
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val palette = LocalKchatPalette.current
+    val firebaseReady = remember(context) { isFirebaseConfigured(context) }
     var phoneNumber by remember { mutableStateOf("+256") }
     var verificationCode by remember { mutableStateOf("") }
     var verificationId by remember { mutableStateOf<String?>(null) }
@@ -65,6 +65,12 @@ fun PhoneSignInSection(
         val normalized = phoneNumber.trim().replace(" ", "").replace("-", "")
         if (!normalized.matches(Regex("^\\+[1-9][0-9]{7,14}$"))) {
             onAuthError("Enter a valid phone number with country code, e.g. +2567XXXXXXXX")
+            return
+        }
+        if (!firebaseReady) {
+            verificationId = "local_demo_verification"
+            isSending = false
+            onAuthError("Local preview mode: enter any 6-digit code (e.g. 123456) to continue.")
             return
         }
         val host = activity
@@ -151,6 +157,16 @@ fun PhoneSignInSection(
                         val id = verificationId
                         if (id.isNullOrBlank() || verificationCode.length != 6) {
                             onAuthError("Enter the 6-digit SMS verification code")
+                        } else if (!firebaseReady) {
+                            val normalized = phoneNumber.trim().replace(" ", "").replace("-", "")
+                            LocalAuthSession.setLocalUser(
+                                KchatAuthUser(
+                                    uid = "local_phone_${normalized.filter(Char::isDigit)}",
+                                    displayName = normalized,
+                                    email = ""
+                                )
+                            )
+                            onAuthSuccess()
                         } else {
                             isVerifying = true
                             completeSignIn(PhoneAuthProvider.getCredential(id, verificationCode))
@@ -175,7 +191,11 @@ fun PhoneSignInSection(
                 }
             }
             Text(
-                "Code not arriving? Check the number and SMS access, then resend.",
+                if (firebaseReady) {
+                    "Code not arriving? Check the number and SMS access, then resend."
+                } else {
+                    "Local preview mode: enter any 6-digit code to sign in locally."
+                },
                 color = palette.muted,
                 style = androidx.compose.material3.MaterialTheme.typography.bodySmall
             )
