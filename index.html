@@ -2156,6 +2156,15 @@ html, body {
 @keyframes kchatLikeFloat{0%{transform:translate(0,0) scale(.55) rotate(-8deg);opacity:0}15%{opacity:1}100%{transform:translate(var(--drift),-190px) scale(.8) rotate(var(--spin));opacity:0}}
 @media(prefers-reduced-motion:reduce){.status-like-particle{animation-duration:.4s}}
 </style>
+<style>
+.kchat-markdown-body{overflow-wrap:anywhere;line-height:1.55}
+.kchat-markdown-body p{margin:0 0 .65em}
+.kchat-markdown-body p:last-child{margin-bottom:0}
+.kchat-markdown-body h1,.kchat-markdown-body h2,.kchat-markdown-body h3{font-size:1.05em;font-weight:700;margin:.7em 0 .35em}
+.kchat-markdown-body ul,.kchat-markdown-body ol{margin:.35em 0 .65em;padding-left:1.5em}
+.kchat-markdown-body li{margin:.18em 0}
+.kchat-markdown-body a{color:#32cfff;text-decoration:underline;overflow-wrap:anywhere}
+</style>
 </head>
 
 <body>
@@ -7011,7 +7020,7 @@ function renderMessages() {
             const aiBubble = `
                 <div class="message-bubble kchat-ai-chat-bubble" data-ai-message="1" tabindex="0" aria-label="Private KCHAT AI message">
                     <div class="kchat-ai-chat-tag">@KCHAT AI</div>
-                    <div class="message-text">${escapeHTML(message.text || "")}</div>
+                    <div class="message-text kchat-markdown-body">${window.renderKchatAiMarkdown(message.text || "")}</div>
                     <div class="message-meta"><span>${aiClock}</span>${aiStatus}</div>
                 </div>`;
             return `
@@ -9470,7 +9479,30 @@ if (document.readyState === "loading") {
  }
  let history=[],currentConversationId="",sending=false,historyLoaded=false,historyOwner="";
  const searchFab=document.getElementById("kchatAiSearchShortcut");
- function addBubble(role,text){const bubble=document.createElement("div");bubble.className=role==="user"?"kchat-ai-user-message":"kchat-ai-assistant-message";const content=document.createElement("div");content.textContent=text;content.style.whiteSpace="pre-wrap";content.style.overflowWrap="anywhere";bubble.appendChild(content);if(role==="user"&&text.trim()){const remember=document.createElement("button");remember.type="button";remember.textContent="Remember";remember.title="Save this detail to your private KCHAT AI memory";remember.style.cssText="display:block;margin-top:7px;padding:3px 8px;border:1px solid currentColor;border-radius:12px;background:transparent;color:inherit;font-size:11px;opacity:.8;cursor:pointer";remember.addEventListener("click",async()=>{remember.disabled=true;try{const saved=await apiRequest("/api/ai/memories",{method:"POST",body:JSON.stringify({memory:text.slice(0,500)})});if(!saved?.success)throw new Error(saved?.error||"Could not save memory.");remember.textContent="Saved to memory";setStatus("This detail is now saved to your private KCHAT AI memory.",false);}catch(error){remember.disabled=false;setStatus(error.message||"Could not save memory.",true);}});bubble.appendChild(remember);}messages.appendChild(bubble);messages.scrollTop=messages.scrollHeight;return bubble;}
+ function renderKchatAiMarkdown(value){
+  const escaped=escapeHTML(String(value??""));
+  const inline=(line)=>line
+    .replace(/\*\*([^*]+)\*\*/g,"<strong>$1</strong>")
+    .replace(/\*([^*]+)\*/g,"<em>$1</em>")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,'<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  const blocks=escaped.split(/\n{2,}/).map(block=>{
+    const lines=block.split("\n");
+    if(lines.every(line=>/^\s*[-*]\s+/.test(line))){
+      return "<ul>"+lines.map(line=>"<li>"+inline(line.replace(/^\s*[-*]\s+/,""))+"</li>").join("")+"</ul>";
+    }
+    if(lines.every(line=>/^\s*\d+[.)]\s+/.test(line))){
+      return "<ol>"+lines.map(line=>"<li>"+inline(line.replace(/^\s*\d+[.)]\s+/,""))+"</li>").join("")+"</ol>";
+    }
+    if(lines.length===1&&/^#{1,3}\s+/.test(lines[0])){
+      const level=Math.min(3,(lines[0].match(/^#+/)||["##"])[0].length);
+      return "<h"+level+">"+inline(lines[0].replace(/^#{1,3}\s+/,""))+"</h"+level+">";
+    }
+    return "<p>"+lines.map(inline).join("<br>")+"</p>";
+  });
+  return blocks.join("");
+}
+window.renderKchatAiMarkdown=renderKchatAiMarkdown;
+function addBubble(role,text){const bubble=document.createElement("div");bubble.className=role==="user"?"kchat-ai-user-message":"kchat-ai-assistant-message";const content=document.createElement("div");if(role==="assistant"){content.className="kchat-markdown-body";content.innerHTML=renderKchatAiMarkdown(text);}else{content.textContent=text;content.style.whiteSpace="pre-wrap";}content.style.overflowWrap="anywhere";bubble.appendChild(content);if(role==="user"&&text.trim()){const remember=document.createElement("button");remember.type="button";remember.textContent="Remember";remember.title="Save this detail to your private KCHAT AI memory";remember.style.cssText="display:block;margin-top:7px;padding:3px 8px;border:1px solid currentColor;border-radius:12px;background:transparent;color:inherit;font-size:11px;opacity:.8;cursor:pointer";remember.addEventListener("click",async()=>{remember.disabled=true;try{const saved=await apiRequest("/api/ai/memories",{method:"POST",body:JSON.stringify({memory:text.slice(0,500)})});if(!saved?.success)throw new Error(saved?.error||"Could not save memory.");remember.textContent="Saved to memory";setStatus("This detail is now saved to your private KCHAT AI memory.",false);}catch(error){remember.disabled=false;setStatus(error.message||"Could not save memory.",true);}});bubble.appendChild(remember);}messages.appendChild(bubble);messages.scrollTop=messages.scrollHeight;return bubble;}
  function setStatus(text,isError){if(note){note.textContent=text;note.style.color=isError?"#ff647c":"";}}
  function lock(value){sending=value;const send=form.querySelector('button[type="submit"]');if(send)send.disabled=value;if(newChatButton)newChatButton.disabled=value;}
  function clearConversation(){history=[];messages.replaceChildren();if(welcome)welcome.classList.remove("hidden");}
@@ -9573,7 +9605,7 @@ if (document.readyState === "loading") {
     for(const line of lines){
      if(!line.trim())continue;
      const item=JSON.parse(line);
-     if(item.type==="delta"){received+=item.content||"";thinking.textContent=received;messages.scrollTop=messages.scrollHeight;setStatus("KCHAT AI is replying…",false);}
+     if(item.type==="delta"){received+=item.content||"";thinking.innerHTML=renderKchatAiMarkdown(received);messages.scrollTop=messages.scrollHeight;setStatus("KCHAT AI is replying…",false);}
      else if(item.type==="error")throw new Error(item.error||"KCHAT AI could not complete the reply.");
      else if(item.type==="done"&&item.conversation_id)currentConversationId=item.conversation_id;
     }
@@ -9585,7 +9617,7 @@ if (document.readyState === "loading") {
    await loadConversationList(false);
    setStatus("KCHAT AI is ready.",false);
   }catch(error){
-   if(received){thinking.textContent=received+"\n\n[Connection interrupted. The answer may be incomplete.]";history.push({role:"assistant",content:received});}
+   if(received){thinking.innerHTML=renderKchatAiMarkdown(received+"\n\n[Connection interrupted. The answer may be incomplete.]");history.push({role:"assistant",content:received});}
    else thinking.textContent=error.message||"KCHAT AI could not respond.";
    setStatus("Message not completed. You can try again.",true);
   }finally{clearInterval(workTimer);lock(false);input.focus();}

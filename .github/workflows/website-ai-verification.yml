@@ -1,0 +1,30 @@
+name: KCHAT Website AI Verification
+
+on:
+  push:
+    branches:
+      - feature/kchat-five-updates
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  website-ai:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Compile production backend
+        run: python -m py_compile backend.py
+      - name: Run website AI verification regression tests
+        run: python .verify/website_ai_verification_test.py
+      - name: Check inline website JavaScript syntax
+        run: python .verify/check_website_js.py
