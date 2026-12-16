@@ -15,6 +15,7 @@ NAMES = {
     "_ai_parse_publication_date",
     "ai_live_sources_are_sufficient",
     "ai_append_sources",
+    "ai_seed_knowledge_context",
 }
 selected = []
 for node in TREE.body:
@@ -25,7 +26,7 @@ for node in TREE.body:
         name = next((target.id for target in node.targets if isinstance(target, ast.Name)), None)
     if name in NAMES:
         selected.append(node)
-namespace = {"re": re, "timezone": timezone, "parsedate_to_datetime": parsedate_to_datetime}
+namespace = {"re": re, "timezone": timezone, "parsedate_to_datetime": parsedate_to_datetime, "os": __import__("os"), "json": __import__("json"), "logging": __import__("logging") }
 exec(compile(ast.Module(body=selected, type_ignores=[]), "backend.py", "exec"), namespace)
 
 class WebsiteAiVerificationTests(unittest.TestCase):
