@@ -62,10 +62,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.auth.GoogleSignInButton
+import com.example.auth.LocalAuthSession
 import com.example.auth.PhoneSignInSection
 import com.example.auth.isFirebaseConfigured
 import com.example.ui.theme.LocalKchatPalette
+import com.example.util.AppPreferencesStore
 import com.example.util.SavedAccountSummary
 
 @Composable
@@ -202,6 +203,7 @@ fun AuthScreen(
     val firebaseReady = remember(context) { isFirebaseConfigured(context) }
     val palette = LocalKchatPalette.current
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var infoMessage by remember { mutableStateOf<String?>(null) }
 
     KchatTechAmbientBackground {
         Box(
@@ -289,9 +291,11 @@ fun AuthScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    if (rememberedAccount.email.isNotBlank()) {
+                                    if (rememberedAccount.phoneNumber.isNotBlank() &&
+                                        rememberedAccount.phoneNumber != rememberedAccount.username
+                                    ) {
                                         Text(
-                                            text = rememberedAccount.email,
+                                            text = rememberedAccount.phoneNumber,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = palette.muted,
                                             maxLines = 1,
@@ -330,7 +334,7 @@ fun AuthScreen(
                     }
                 } else {
                     Text(
-                        text = "Sign in once with Google — KCHAT keeps your account and device remembered automatically.",
+                        text = "Sign in with your phone number — KCHAT keeps your account and device remembered automatically.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.muted,
                         textAlign = TextAlign.Center
@@ -373,31 +377,59 @@ fun AuthScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         textAlign = TextAlign.Center
                     )
+                } else if (!infoMessage.isNullOrBlank()) {
+                    Text(
+                        text = infoMessage!!,
+                        color = palette.accent,
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Center
+                    )
                 }
 
-                GoogleSignInButton(
-                    onAuthSuccess = {
-                        errorMessage = null
-                        onAuthSuccess()
-                    },
-                    onAuthError = { msg ->
-                        errorMessage = msg
-                    },
-                    buttonText = if (rememberedAccount != null) {
-                        "Continue as ${rememberedAccount.username.substringBefore(' ')}"
-                    } else {
-                        "Continue with Google"
+                if (!firebaseReady && rememberedAccount != null && rememberedAccount.phoneNumber.isNotBlank()) {
+                    Button(
+                        onClick = {
+                            errorMessage = null
+                            infoMessage = null
+                            AppPreferencesStore(context.applicationContext).apply {
+                                isSessionActive = true
+                                hasSeenWelcome = true
+                            }
+                            LocalAuthSession.signInWithSavedAccount(rememberedAccount)
+                            onAuthSuccess()
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.accent,
+                            contentColor = Color(0xFF001419)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("continue_remembered_phone_button")
+                    ) {
+                        Text(
+                            text = "Continue as ${rememberedAccount.phoneNumber}",
+                            fontWeight = FontWeight.Bold
+                        )
                     }
-                )
+                }
 
                 PhoneSignInSection(
                     onAuthSuccess = {
                         errorMessage = null
+                        infoMessage = null
                         onAuthSuccess()
                     },
                     onAuthError = { msg ->
+                        infoMessage = null
                         errorMessage = msg
-                    }
+                    },
+                    onInfoMessage = { msg ->
+                        errorMessage = null
+                        infoMessage = msg.takeIf { it.isNotBlank() }
+                    },
+                    initialPhoneNumber = rememberedAccount?.phoneNumber.orEmpty()
                 )
 
                 if (rememberedAccount != null) {

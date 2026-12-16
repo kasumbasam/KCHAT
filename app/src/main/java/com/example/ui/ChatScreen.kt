@@ -74,6 +74,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -101,7 +102,9 @@ import com.example.data.PublicProfile
 import com.example.data.UserAccount
 import com.example.ui.theme.KchatBubbleThemes
 import com.example.ui.theme.LocalKchatPalette
+import com.example.util.AppPreferencesStore
 import com.example.util.NetworkAdapterState
+import kotlinx.coroutines.delay
 
 private data class UnifiedMessage(
     val id: String,
@@ -176,6 +179,20 @@ fun ChatDetailPane(
         }
     }
 
+    val appPrefs = remember(context) { AppPreferencesStore(context.applicationContext) }
+    var offlineSecondsUsed by remember { mutableStateOf(appPrefs.getOfflineChatSecondsToday()) }
+    val offlineRemainingSec = (7200 - offlineSecondsUsed).coerceAtLeast(0)
+
+    LaunchedEffect(!networkState.isConnected) {
+        if (!networkState.isConnected) {
+            while (!networkState.isConnected && appPrefs.hasOfflinePassTimeRemaining()) {
+                delay(15_000L)
+                appPrefs.addOfflineChatSeconds(15)
+                offlineSecondsUsed = appPrefs.getOfflineChatSecondsToday()
+            }
+        }
+    }
+
     val isGroup = target is ChatTarget.Group
     val title = if (isGroup) group?.name ?: "Group" else peerProfile?.username ?: "Chat"
     val subtitle = if (isGroup) {
@@ -247,9 +264,23 @@ fun ChatDetailPane(
     var showAttachMenu by remember { mutableStateOf(false) }
     var showEmojiTray by remember { mutableStateOf(false) }
     var isRecording by remember { mutableStateOf(false) }
+    var isRecordingPaused by remember { mutableStateOf(false) }
+    var recordingSeconds by remember { mutableIntStateOf(0) }
     var playingVoiceId by remember { mutableStateOf<String?>(null) }
     var dismissedSafetyBanner by remember(target) { mutableStateOf(false) }
     var showGroupVoiceModal by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isRecording) {
+        if (isRecording) {
+            recordingSeconds = 0
+            while (isRecording) {
+                delay(1000L)
+                if (isRecording && !isRecordingPaused) {
+                    recordingSeconds++
+                }
+            }
+        }
+    }
 
     val listState = rememberLazyListState()
     LaunchedEffect(unifiedList.size) {
@@ -467,13 +498,19 @@ fun ChatDetailPane(
             HorizontalDivider(color = palette.border)
         }
 
-        // Offline / Pending Outbox Sync Banner
+        // Offline / Pending Outbox Sync Banner & 2-Hour Free Pass
         if (!networkState.isConnected || pendingOutboxCount > 0) {
+            val offlineHours = offlineRemainingSec / 3600
+            val offlineMins = (offlineRemainingSec % 3600) / 60
             val bannerText = when {
+                !networkState.isConnected && offlineRemainingSec > 0 && pendingOutboxCount > 0 ->
+                    "Offline Free Pass (${offlineHours}h ${offlineMins}m left) · $pendingOutboxCount message(s) queued"
+                !networkState.isConnected && offlineRemainingSec > 0 ->
+                    "2-Hour Free Offline Chat Pass active · ${offlineHours}h ${offlineMins}m remaining today"
                 !networkState.isConnected && pendingOutboxCount > 0 ->
                     "Offline · $pendingOutboxCount message(s) queued for automatic delivery"
                 !networkState.isConnected ->
-                    "Offline mode · Messages queue locally and auto-send on reconnect"
+                    "Offline mode · Daily 2h pass completed · Messages queue for reconnect"
                 else ->
                     "Syncing $pendingOutboxCount queued message(s) via ${networkState.transportType.label}..."
             }
@@ -481,8 +518,10 @@ fun ChatDetailPane(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
-                        if (!networkState.isConnected) palette.danger.copy(alpha = 0.16f)
-                        else palette.accent.copy(alpha = 0.14f)
+                        if (!networkState.isConnected) {
+                            if (offlineRemainingSec > 0) palette.primaryBlue.copy(alpha = 0.22f)
+                            else palette.danger.copy(alpha = 0.16f)
+                        } else palette.accent.copy(alpha = 0.14f)
                     )
                     .padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -491,8 +530,24 @@ fun ChatDetailPane(
                 Text(
                     text = bannerText,
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (!networkState.isConnected) palette.danger else palette.accent
+                    color = if (!networkState.isConnected && offlineRemainingSec <= 0) palette.danger else palette.accent,
+                    modifier = Modifier.weight(1f)
                 )
+                if (!networkState.isConnected && offlineRemainingSec > 0) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.accent.copy(alpha = 0.25f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "OFFLINE FREE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
         }
 
@@ -893,143 +948,220 @@ fun ChatDetailPane(
 
         HorizontalDivider(color = palette.accent.copy(alpha = 0.20f))
         // Bottom Composer Row matching screenshot 2
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(palette.panel.copy(alpha = 0.92f))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(
-                value = composerText,
-                onValueChange = { composerText = it },
-                placeholder = {
-                    Text(
-                        if (isRecording) "Recording voice note..." else "Type a message...",
-                        color = if (isRecording) palette.danger else palette.muted
-                    )
-                },
-                leadingIcon = {
-                    IconButton(onClick = { showEmojiTray = !showEmojiTray }) {
-                        Icon(Icons.Default.EmojiEmotions, contentDescription = "Emoji picker", tint = palette.muted)
-                    }
-                },
-                trailingIcon = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box {
-                            IconButton(onClick = { showAttachMenu = true }, modifier = Modifier.testTag("attach_button")) {
-                                Icon(Icons.Default.AttachFile, contentDescription = "Attach file or photo", tint = palette.muted)
-                            }
-                            DropdownMenu(expanded = showAttachMenu, onDismissRequest = { showAttachMenu = false }) {
-                                DropdownMenuItem(
-                                    text = { Text("Photo from Gallery") },
-                                    leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Document (<300KB)") },
-                                    leadingIcon = { Icon(Icons.Default.Description, contentDescription = null) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        docLauncher.launch(arrayOf("*/*"))
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Ask @KCHAT AI privately") },
-                                    leadingIcon = { KchatAiOrb(size = 20.dp) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        if (!composerText.startsWith("@KCHAT AI")) {
-                                            composerText = "@KCHAT AI $composerText"
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                        IconButton(
-                            onClick = {
-                                val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-                                if (granted) cameraLauncher.launch(null)
-                                else cameraPermLauncher.launch(Manifest.permission.CAMERA)
-                            }
-                        ) {
-                            Icon(Icons.Default.CameraAlt, contentDescription = "Camera", tint = palette.muted)
-                        }
-                    }
-                },
-                enabled = !isRecording,
-                maxLines = 4,
-                keyboardOptions = KeyboardOptions(
-                    imeAction = if (enterToSend) ImeAction.Send else ImeAction.Default
-                ),
-                keyboardActions = KeyboardActions(
-                    onSend = {
-                        if (enterToSend && composerText.isNotBlank()) {
-                            dispatchSend(composerText.trim())
-                        }
-                    }
-                ),
-                shape = RoundedCornerShape(26.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = palette.primaryBlue,
-                    unfocusedBorderColor = palette.border,
-                    focusedContainerColor = palette.panel2,
-                    unfocusedContainerColor = palette.panel2,
-                    focusedTextColor = palette.text,
-                    unfocusedTextColor = palette.text
-                ),
+        if (isRecording) {
+            Surface(
+                color = palette.panel2,
                 modifier = Modifier
-                    .weight(1f)
-                    .testTag("chat_message_input")
-            )
-
-            if (composerText.isNotBlank() && !isRecording) {
-                IconButton(
-                    onClick = { dispatchSend(composerText.trim()) },
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(24.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, palette.danger.copy(alpha = 0.5f))
+            ) {
+                Row(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(palette.primaryBlue)
-                        .testTag("send_message_button")
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message", tint = Color.White)
-                }
-            } else {
-                IconButton(
-                    onClick = {
-                        if (isRecording) {
+                    Box(
+                        modifier = Modifier
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(if (isRecordingPaused) palette.accent else palette.danger)
+                    )
+                    Text(
+                        text = "0:${recordingSeconds.toString().padStart(2, '0')}",
+                        color = palette.danger,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    VoiceWaveformBars(
+                        tint = palette.danger.copy(alpha = 0.35f),
+                        activeTint = palette.danger,
+                        isPlaying = !isRecordingPaused,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = {
+                            if (isRecordingPaused) {
+                                voiceManager.resumeRecording()
+                                isRecordingPaused = false
+                            } else {
+                                voiceManager.pauseRecording()
+                                isRecordingPaused = true
+                            }
+                        },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isRecordingPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                            contentDescription = if (isRecordingPaused) "Resume recording" else "Pause recording",
+                            tint = palette.accent
+                        )
+                    }
+                    IconButton(
+                        onClick = {
                             isRecording = false
-                            val audioData = voiceManager.stopRecording(cancel = false)
+                            isRecordingPaused = false
+                            voiceManager.stopRecording(cancel = true)
+                        },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Cancel recording", tint = palette.muted)
+                    }
+                    IconButton(
+                        onClick = {
+                            val dur = recordingSeconds.coerceAtLeast(1)
+                            isRecording = false
+                            isRecordingPaused = false
+                            val audioData = voiceManager.stopRecording(cancel = false, durationSec = dur)
                             if (audioData != null) {
                                 dispatchSend("Voice message", "voice", audioData, "voice.m4a")
                             } else {
-                                onShowToast("Voice recording empty or exceeded 320 KB limit")
+                                onShowToast("Could not send voice message")
                             }
-                        } else {
-                            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                            if (granted) {
-                                if (voiceManager.startRecording()) isRecording = true
-                                else onShowToast("Could not start audio recording")
-                            } else {
-                                audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        },
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(palette.primaryBlue)
+                            .testTag("send_message_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send voice note", tint = Color.White)
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.panel.copy(alpha = 0.92f))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = composerText,
+                    onValueChange = { composerText = it },
+                    placeholder = {
+                        Text("Type a message...", color = palette.muted)
+                    },
+                    leadingIcon = {
+                        IconButton(onClick = { showEmojiTray = !showEmojiTray }) {
+                            Icon(Icons.Default.EmojiEmotions, contentDescription = "Emoji picker", tint = palette.muted)
+                        }
+                    },
+                    trailingIcon = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box {
+                                IconButton(onClick = { showAttachMenu = true }, modifier = Modifier.testTag("attach_button")) {
+                                    Icon(Icons.Default.AttachFile, contentDescription = "Attach file or photo", tint = palette.muted)
+                                }
+                                DropdownMenu(expanded = showAttachMenu, onDismissRequest = { showAttachMenu = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("Photo from Gallery") },
+                                        leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
+                                        onClick = {
+                                            showAttachMenu = false
+                                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Document (<300KB)") },
+                                        leadingIcon = { Icon(Icons.Default.Description, contentDescription = null) },
+                                        onClick = {
+                                            showAttachMenu = false
+                                            docLauncher.launch(arrayOf("*/*"))
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Ask @KCHAT AI privately") },
+                                        leadingIcon = { KchatAiOrb(size = 20.dp) },
+                                        onClick = {
+                                            showAttachMenu = false
+                                            if (!composerText.startsWith("@KCHAT AI")) {
+                                                composerText = "@KCHAT AI $composerText"
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) cameraLauncher.launch(null)
+                                    else cameraPermLauncher.launch(Manifest.permission.CAMERA)
+                                }
+                            ) {
+                                Icon(Icons.Default.CameraAlt, contentDescription = "Camera", tint = palette.muted)
                             }
                         }
                     },
+                    enabled = true,
+                    maxLines = 4,
+                    keyboardOptions = KeyboardOptions(
+                        imeAction = if (enterToSend) ImeAction.Send else ImeAction.Default
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (enterToSend && composerText.isNotBlank()) {
+                                dispatchSend(composerText.trim())
+                            }
+                        }
+                    ),
+                    shape = RoundedCornerShape(26.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = palette.primaryBlue,
+                        unfocusedBorderColor = palette.border,
+                        focusedContainerColor = palette.panel2,
+                        unfocusedContainerColor = palette.panel2,
+                        focusedTextColor = palette.text,
+                        unfocusedTextColor = palette.text
+                    ),
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(if (isRecording) palette.danger else palette.primaryBlue)
-                        .testTag("voice_record_button")
-                ) {
-                    Icon(
-                        imageVector = if (isRecording) Icons.Default.Stop else Icons.Default.Mic,
-                        contentDescription = if (isRecording) "Stop and send voice note" else "Record voice note",
-                        tint = Color.White
-                    )
+                        .weight(1f)
+                        .testTag("chat_message_input")
+                )
+
+                if (composerText.isNotBlank()) {
+                    IconButton(
+                        onClick = { dispatchSend(composerText.trim()) },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(palette.primaryBlue)
+                            .testTag("send_message_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message", tint = Color.White)
+                    }
+                } else {
+                    IconButton(
+                        onClick = {
+                            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                            if (granted) {
+                                if (voiceManager.startRecording()) {
+                                    isRecording = true
+                                    isRecordingPaused = false
+                                } else {
+                                    onShowToast("Could not start audio recording")
+                                }
+                            } else {
+                                audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(palette.primaryBlue)
+                            .testTag("voice_record_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Mic,
+                            contentDescription = "Record voice note",
+                            tint = Color.White
+                        )
+                    }
                 }
             }
         }

@@ -25,6 +25,13 @@ class KchatRepository(context: Context) {
     private val appContext = context.applicationContext
     private val useFirebase: Boolean
         get() = isFirebaseConfigured(appContext)
+
+    init {
+        if (!useFirebase) {
+            LocalKchatStore.init(appContext)
+        }
+    }
+
     private val db: FirebaseFirestore by lazy {
         KchatFirestoreProvider.getDatabase(appContext)
     }
@@ -55,8 +62,9 @@ class KchatRepository(context: Context) {
 
     suspend fun ensureUserInitialized(user: KchatAuthUser): Result<Unit> = runCatching {
         val uid = user.uid
+        val cleanPhone = user.phoneNumber?.trim()?.take(30).orEmpty()
         val rawName = user.displayName?.trim().takeIf { !it.isNullOrBlank() }
-            ?: user.email?.substringBefore('@')?.trim().takeIf { !it.isNullOrBlank() }
+            ?: cleanPhone.takeIf { it.isNotBlank() }
             ?: "KCHAT User"
         val cleanUsername = rawName.take(40)
         val appPrefs = com.example.util.AppPreferencesStore(appContext)
@@ -74,7 +82,7 @@ class KchatRepository(context: Context) {
                 "userId" to uid,
                 "username" to cleanUsername,
                 "about" to "Current mood · Available",
-                "phoneNumber" to "",
+                "phoneNumber" to cleanPhone,
                 "theme" to "dark",
                 "font" to "sans",
                 "dndMode" to false,
@@ -177,6 +185,21 @@ class KchatRepository(context: Context) {
     }.onFailure { e ->
         if (e is Exception) handleError(e, "users/$uid", OperationType.UPDATE)
     }
+
+    fun initialUserAccount(uid: String): UserAccount? =
+        if (!useFirebase) LocalKchatStore.snapshotUserAccount(uid) else null
+
+    fun initialPublicProfiles(): List<PublicProfile> =
+        if (!useFirebase) LocalKchatStore.snapshotPublicProfiles() else emptyList()
+
+    fun initialContacts(uid: String): List<ContactEntry> =
+        if (!useFirebase) LocalKchatStore.snapshotContacts(uid) else emptyList()
+
+    fun initialPrivateChats(uid: String): List<PrivateChat> =
+        if (!useFirebase) LocalKchatStore.snapshotPrivateChats(uid) else emptyList()
+
+    fun initialGroups(uid: String): List<ChatGroup> =
+        if (!useFirebase) LocalKchatStore.snapshotGroups(uid) else emptyList()
 
     fun observeUserAccount(uid: String): Flow<UserAccount?> =
         if (!useFirebase) LocalKchatStore.observeUserAccount(uid)

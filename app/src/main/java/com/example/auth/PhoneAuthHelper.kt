@@ -5,25 +5,34 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.LocalKchatPalette
+import com.example.util.AppPreferencesStore
+import com.example.util.SavedAccountSummary
 import com.google.firebase.Firebase
 import com.google.firebase.auth.PhoneAuthCredential
 import com.google.firebase.auth.PhoneAuthOptions
@@ -34,13 +43,17 @@ import java.util.concurrent.TimeUnit
 @Composable
 fun PhoneSignInSection(
     onAuthSuccess: () -> Unit,
-    onAuthError: (String) -> Unit
+    onAuthError: (String) -> Unit,
+    onInfoMessage: (String) -> Unit = {},
+    initialPhoneNumber: String = ""
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val palette = LocalKchatPalette.current
     val firebaseReady = remember(context) { isFirebaseConfigured(context) }
-    var phoneNumber by remember { mutableStateOf("+256") }
+    var phoneNumber by remember(initialPhoneNumber) {
+        mutableStateOf(initialPhoneNumber.ifBlank { "+256" })
+    }
     var verificationCode by remember { mutableStateOf("") }
     var verificationId by remember { mutableStateOf<String?>(null) }
     var resendToken by remember { mutableStateOf<PhoneAuthProvider.ForceResendingToken?>(null) }
@@ -49,7 +62,22 @@ fun PhoneSignInSection(
 
     fun completeSignIn(credential: PhoneAuthCredential) {
         Firebase.auth.signInWithCredential(credential)
-            .addOnSuccessListener {
+            .addOnSuccessListener { result ->
+                val fUser = result.user
+                val phone = fUser?.phoneNumber ?: phoneNumber
+                val uid = fUser?.uid ?: "firebase_user"
+                AppPreferencesStore(context.applicationContext).apply {
+                    isSessionActive = true
+                    hasSeenWelcome = true
+                    upsertSavedAccount(
+                        SavedAccountSummary(
+                            uid = uid,
+                            username = fUser?.displayName ?: phone,
+                            phoneNumber = phone,
+                            lastActiveMs = System.currentTimeMillis()
+                        )
+                    )
+                }
                 isVerifying = false
                 isSending = false
                 onAuthSuccess()
@@ -70,7 +98,7 @@ fun PhoneSignInSection(
         if (!firebaseReady) {
             verificationId = "local_demo_verification"
             isSending = false
-            onAuthError("Local preview mode: enter any 6-digit code (e.g. 123456) to continue.")
+            onInfoMessage("Local preview mode: enter any 6-digit code (e.g. 123456) to continue.")
             return
         }
         val host = activity
@@ -98,7 +126,7 @@ fun PhoneSignInSection(
                 verificationId = id
                 resendToken = token
                 isSending = false
-                onAuthError("Verification code sent to $normalized")
+                onInfoMessage("Verification code sent to $normalized")
             }
         }
         val builder = PhoneAuthOptions.newBuilder(Firebase.auth)
@@ -115,9 +143,9 @@ fun PhoneSignInSection(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
-            "OR SIGN IN WITH PHONE",
+            "SIGN IN WITH PHONE NUMBER",
             color = palette.muted,
-            style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Bold
         )
         OutlinedTextField(
@@ -126,6 +154,13 @@ fun PhoneSignInSection(
             modifier = Modifier.fillMaxWidth().testTag("phone_number_input"),
             label = { Text("Phone number") },
             placeholder = { Text("+2567XXXXXXXX") },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Default.Phone,
+                    contentDescription = null,
+                    tint = palette.accent
+                )
+            },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
             enabled = verificationId == null && !isSending
@@ -134,12 +169,22 @@ fun PhoneSignInSection(
             Button(
                 onClick = { requestCode() },
                 enabled = !isSending,
-                modifier = Modifier.fillMaxWidth().height(50.dp).testTag("send_phone_otp_button"),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = palette.panel2, contentColor = palette.accent)
+                modifier = Modifier.fillMaxWidth().height(54.dp).testTag("send_phone_otp_button"),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.primaryBlue,
+                    contentColor = Color.White
+                )
             ) {
-                if (isSending) CircularProgressIndicator()
-                else Text("Send SMS verification code", fontWeight = FontWeight.Bold)
+                if (isSending) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        color = Color.White,
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Text("Send SMS verification code", fontWeight = FontWeight.Bold)
+                }
             }
         } else {
             OutlinedTextField(
@@ -158,14 +203,19 @@ fun PhoneSignInSection(
                         if (id.isNullOrBlank() || verificationCode.length != 6) {
                             onAuthError("Enter the 6-digit SMS verification code")
                         } else if (!firebaseReady) {
-                            val normalized = phoneNumber.trim().replace(" ", "").replace("-", "")
-                            LocalAuthSession.setLocalUser(
-                                KchatAuthUser(
-                                    uid = "local_phone_${normalized.filter(Char::isDigit)}",
-                                    displayName = normalized,
-                                    email = ""
+                            val localUser = LocalAuthSession.signInWithPhone(phoneNumber = phoneNumber)
+                            AppPreferencesStore(context.applicationContext).apply {
+                                isSessionActive = true
+                                hasSeenWelcome = true
+                                upsertSavedAccount(
+                                    SavedAccountSummary(
+                                        uid = localUser.uid,
+                                        username = localUser.displayName ?: phoneNumber,
+                                        phoneNumber = localUser.phoneNumber ?: phoneNumber,
+                                        lastActiveMs = System.currentTimeMillis()
+                                    )
                                 )
-                            )
+                            }
                             onAuthSuccess()
                         } else {
                             isVerifying = true
@@ -175,10 +225,20 @@ fun PhoneSignInSection(
                     enabled = !isVerifying,
                     modifier = Modifier.weight(1f).height(50.dp).testTag("verify_phone_otp_button"),
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.primaryBlue,
+                        contentColor = Color.White
+                    )
                 ) {
-                    if (isVerifying) CircularProgressIndicator()
-                    else Text("Verify & Sign In", fontWeight = FontWeight.Bold)
+                    if (isVerifying) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = Color.White,
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Text("Verify & Sign In", fontWeight = FontWeight.Bold)
+                    }
                 }
                 Button(
                     onClick = { requestCode(resend = true) },
@@ -190,6 +250,17 @@ fun PhoneSignInSection(
                     Text("Resend code")
                 }
             }
+            TextButton(
+                onClick = {
+                    verificationId = null
+                    verificationCode = ""
+                    onInfoMessage("")
+                },
+                enabled = !isSending && !isVerifying,
+                modifier = Modifier.testTag("change_phone_number_button")
+            ) {
+                Text("Use a different phone number", color = palette.accent)
+            }
             Text(
                 if (firebaseReady) {
                     "Code not arriving? Check the number and SMS access, then resend."
@@ -197,7 +268,7 @@ fun PhoneSignInSection(
                     "Local preview mode: enter any 6-digit code to sign in locally."
                 },
                 color = palette.muted,
-                style = androidx.compose.material3.MaterialTheme.typography.bodySmall
+                style = MaterialTheme.typography.bodySmall
             )
         }
     }

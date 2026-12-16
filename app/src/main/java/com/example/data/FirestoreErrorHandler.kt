@@ -36,8 +36,7 @@ fun handleFirestoreError(exception: Throwable, operationType: OperationType, pat
         put("path", path)
         put("authInfo", JSONObject().apply {
             put("userId", currentUser?.uid)
-            put("email", currentUser?.email)
-            put("emailVerified", currentUser?.isEmailVerified)
+            put("phoneNumber", currentUser?.phoneNumber)
             put("isAnonymous", currentUser?.isAnonymous)
             put("tenantId", currentUser?.tenantId)
             val providerArray = JSONArray()
@@ -45,7 +44,7 @@ fun handleFirestoreError(exception: Throwable, operationType: OperationType, pat
                 providerArray.put(JSONObject().apply {
                     put("providerId", profile.providerId)
                     put("displayName", profile.displayName)
-                    put("email", profile.email)
+                    put("phoneNumber", profile.phoneNumber)
                     put("photoUrl", profile.photoUrl?.toString())
                 })
             }

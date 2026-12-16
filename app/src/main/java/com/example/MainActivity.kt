@@ -62,9 +62,8 @@ import com.example.auth.KchatAuthUser
 import com.example.auth.LocalAuthSession
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.findActivity
-import com.example.auth.forgetSavedCredentialState
 import com.example.auth.isFirebaseConfigured
-import com.example.auth.onAddAnotherAccountClicked
+import com.example.auth.restoreActiveLocalSessionIfPresent
 import com.example.auth.signOut
 import com.example.auth.toKchatAuthUser
 import com.example.data.KchatRepository
@@ -138,23 +137,20 @@ fun KchatRootApp() {
     val firebaseAuth = remember(firebaseReady) { if (firebaseReady) Firebase.auth else null }
     val localAuthUser by LocalAuthSession.currentUser.collectAsStateWithLifecycle()
 
-    var authUser by remember {
-        mutableStateOf(
-            if (firebaseReady) firebaseAuth?.currentUser?.toKchatAuthUser()
-            else localAuthUser
-        )
+    val initialAuthUser = remember {
+        if (firebaseReady) firebaseAuth?.currentUser?.toKchatAuthUser() ?: restoreActiveLocalSessionIfPresent(context)
+        else restoreActiveLocalSessionIfPresent(context)
     }
+    var authUser by remember { mutableStateOf<KchatAuthUser?>(initialAuthUser) }
     var rememberAccountAndDevice by remember { mutableStateOf(appPrefs.rememberAccountAndDevice) }
     var rememberedAccount by remember { mutableStateOf(appPrefs.getPreferredSavedAccount()) }
     var suppressAutoSignInOnce by remember { mutableStateOf(false) }
-    var isCheckingSession by remember {
-        mutableStateOf(authUser == null && appPrefs.rememberAccountAndDevice)
-    }
+    var isCheckingSession by remember { mutableStateOf(false) }
 
     LaunchedEffect(firebaseReady, localAuthUser) {
         if (!firebaseReady) {
-            authUser = localAuthUser
-            if (localAuthUser != null) {
+            authUser = localAuthUser ?: restoreActiveLocalSessionIfPresent(context)
+            if (authUser != null) {
                 isCheckingSession = false
                 suppressAutoSignInOnce = false
                 rememberedAccount = appPrefs.getPreferredSavedAccount()
@@ -168,8 +164,10 @@ fun KchatRootApp() {
             onDispose { }
         } else {
             val listener = FirebaseAuth.AuthStateListener { auth ->
-                authUser = auth.currentUser?.toKchatAuthUser()
-                if (auth.currentUser != null) {
+                authUser = auth.currentUser?.toKchatAuthUser() ?: restoreActiveLocalSessionIfPresent(context)
+                if (authUser != null) {
+                    appPrefs.isSessionActive = true
+                    appPrefs.hasSeenWelcome = true
                     isCheckingSession = false
                     suppressAutoSignInOnce = false
                     rememberedAccount = appPrefs.getPreferredSavedAccount()
@@ -181,34 +179,40 @@ fun KchatRootApp() {
     }
 
     LaunchedEffect(Unit) {
-        if (authUser == null && appPrefs.rememberAccountAndDevice && !suppressAutoSignInOnce) {
-            attemptAutoSignIn(
-                context = context,
-                rememberAccountAndDevice = true,
-                onAuthSuccess = {
-                    authUser = if (firebaseReady) firebaseAuth?.currentUser?.toKchatAuthUser() else LocalAuthSession.currentUser.value
-                    isCheckingSession = false
-                },
-                onUnauthenticated = {
-                    isCheckingSession = false
-                },
-                scope = scope
-            )
+        if (authUser == null && !suppressAutoSignInOnce) {
+            val restored = restoreActiveLocalSessionIfPresent(context)
+            if (restored != null) {
+                authUser = restored
+                isCheckingSession = false
+            } else {
+                attemptAutoSignIn(
+                    context = context,
+                    rememberAccountAndDevice = appPrefs.rememberAccountAndDevice,
+                    onAuthSuccess = {
+                        val signedIn = if (firebaseReady) firebaseAuth?.currentUser?.toKchatAuthUser() else LocalAuthSession.currentUser.value
+                        authUser = signedIn ?: restoreActiveLocalSessionIfPresent(context)
+                        isCheckingSession = false
+                    },
+                    onUnauthenticated = {
+                        isCheckingSession = false
+                    }
+                )
+            }
         } else {
             isCheckingSession = false
         }
     }
 
-    // Always show the native welcome screen at the start of a signed-out app session.
-    // Moving to authentication is handled in-memory; saved-account preferences must not skip welcome.
-    var hasSeenWelcome by remember { mutableStateOf(false) }
+    // Skip welcome & login automatically once signed in on this install (until uninstall, data clear, or account deletion).
+    var hasSeenWelcome by remember {
+        mutableStateOf(appPrefs.hasSeenWelcome || initialAuthUser != null || appPrefs.getSavedAccounts().isNotEmpty() || appPrefs.lastSignedInUid.isNotBlank())
+    }
     var unlockedThisSession by remember {
         mutableStateOf(!appPrefs.appLockEnabled || appPrefs.appLockPin.length != 4)
     }
 
     val user = authUser
-    if (!hasSeenWelcome) {
-        // The welcome screen must be the first screen, even while a saved session is restored.
+    if (!hasSeenWelcome && user == null) {
         KchatTheme {
             NeonWelcomeScreen(
                 onContinueToSignIn = {
@@ -233,7 +237,8 @@ fun KchatRootApp() {
             AuthScreen(
                 onAuthSuccess = {
                     suppressAutoSignInOnce = false
-                    authUser = if (firebaseReady) firebaseAuth?.currentUser?.toKchatAuthUser() else LocalAuthSession.currentUser.value
+                    val logged = if (firebaseReady) firebaseAuth?.currentUser?.toKchatAuthUser() else LocalAuthSession.currentUser.value
+                    authUser = logged ?: restoreActiveLocalSessionIfPresent(context)
                     rememberedAccount = appPrefs.getPreferredSavedAccount()
                 },
                 rememberedAccount = if (rememberAccountAndDevice) rememberedAccount else null,
@@ -246,7 +251,6 @@ fun KchatRootApp() {
                 onForgetRememberedAccount = {
                     appPrefs.clearAllRememberedAccounts()
                     rememberedAccount = null
-                    forgetSavedCredentialState(context = context, scope = scope)
                 }
             )
         }
@@ -262,8 +266,14 @@ fun KchatRootApp() {
             AuthenticatedKchatShell(
                 firebaseUser = user,
                 appPrefs = appPrefs,
-                onSessionSignedOut = { forgotDevice ->
+                onSessionSignedOut = { forgotDevice, accountDeleted ->
                     suppressAutoSignInOnce = true
+                    appPrefs.isSessionActive = false
+                    authUser = null
+                    if (accountDeleted) {
+                        appPrefs.hasSeenWelcome = false
+                        hasSeenWelcome = false
+                    }
                     if (forgotDevice) {
                         appPrefs.clearAllRememberedAccounts()
                         rememberedAccount = null
@@ -281,7 +291,7 @@ fun KchatRootApp() {
 private fun AuthenticatedKchatShell(
     firebaseUser: KchatAuthUser,
     appPrefs: AppPreferencesStore,
-    onSessionSignedOut: (Boolean) -> Unit
+    onSessionSignedOut: (Boolean, Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -328,6 +338,8 @@ private fun AuthenticatedKchatShell(
     val aiBusy by viewModel.aiBusy.collectAsStateWithLifecycle()
     val aiImageState by viewModel.aiImageState.collectAsStateWithLifecycle()
     val aiMemories by viewModel.aiMemories.collectAsStateWithLifecycle()
+    val aiGeneratedPhotoCount by viewModel.aiGeneratedPhotoCount.collectAsStateWithLifecycle()
+    val allAiMessagesByConversation by viewModel.allAiMessagesByConversation.collectAsStateWithLifecycle()
     val activeTarget by viewModel.activeTarget.collectAsStateWithLifecycle()
     val privateMessages by viewModel.activePrivateMessages.collectAsStateWithLifecycle()
     val groupMessages by viewModel.activeGroupMessages.collectAsStateWithLifecycle()
@@ -371,12 +383,6 @@ private fun AuthenticatedKchatShell(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasNotifPermission = granted
-    }
-
-    LaunchedEffect(Unit) {
-        if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
     }
 
     var appLockEnabled by remember { mutableStateOf(appPrefs.appLockEnabled) }
@@ -474,7 +480,10 @@ private fun AuthenticatedKchatShell(
                             isBusy = aiBusy,
                             aiImageState = aiImageState,
                             memories = aiMemories,
-                            onBack = { secondaryRoute = SecondaryRoute.NONE },
+                            onBack = {
+                                viewModel.startNewAiConversation()
+                                secondaryRoute = SecondaryRoute.NONE
+                            },
                             onSendPrompt = viewModel::sendAiAssistantPrompt,
                             onGenerateImage = viewModel::generateAiImage,
                             onClearAiImage = viewModel::clearAiImage,
@@ -484,7 +493,13 @@ private fun AuthenticatedKchatShell(
                             onAddMemory = viewModel::addAiMemory,
                             onDeleteMemory = viewModel::deleteAiMemory,
                             onOpenUrl = openExternalOrInAppUrl,
-                            showFirebaseNotice = !firebaseReady
+                            showFirebaseNotice = false,
+                            generatedPhotoCount = aiGeneratedPhotoCount,
+                            maxGeneratedPhotos = viewModel.aiPhotoLimit,
+                            allConversationMessages = allAiMessagesByConversation,
+                            onSendVoiceMessage = viewModel::sendAiVoiceMessage,
+                            onSendImageMessage = viewModel::sendAiImageMessage,
+                            onShowToast = viewModel::showToast
                         )
                     }
 
@@ -523,20 +538,42 @@ private fun AuthenticatedKchatShell(
                             onOpenTestUrl = openExternalOrInAppUrl,
                             onRequestNotificationPermission = {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    val alreadyGranted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.POST_NOTIFICATIONS
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (alreadyGranted) {
+                                        hasNotifPermission = true
+                                    } else {
+                                        notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                } else {
+                                    hasNotifPermission = true
                                 }
                             },
                             onAddAnotherAccount = {
-                                onAddAnotherAccountClicked(
+                                signOut(
                                     context = context,
-                                    onAuthSuccess = {
-                                        savedAccounts = appPrefs.getSavedAccounts()
-                                        secondaryRoute = SecondaryRoute.NONE
-                                        viewModel.showToast("Account switched")
-                                    },
-                                    onAuthError = { msg -> viewModel.showToast(msg) },
-                                    scope = scope
+                                    scope = scope,
+                                    onBeforeSignOut = { viewModel.onBeforeSignOut() },
+                                    onSignOutComplete = { onSessionSignedOut(false, false) }
                                 )
+                            },
+                            onSwitchSavedAccount = { acc ->
+                                if (!firebaseReady) {
+                                    appPrefs.isSessionActive = true
+                                    LocalAuthSession.signInWithSavedAccount(acc)
+                                    savedAccounts = appPrefs.getSavedAccounts()
+                                    secondaryRoute = SecondaryRoute.NONE
+                                    viewModel.showToast("Switched to ${acc.phoneNumber.ifBlank { acc.username }}")
+                                } else {
+                                    signOut(
+                                        context = context,
+                                        scope = scope,
+                                        onBeforeSignOut = { viewModel.onBeforeSignOut() },
+                                        onSignOutComplete = { onSessionSignedOut(false, false) }
+                                    )
+                                }
                             },
                             onGenerateRecoveryCode = viewModel::generateRecoveryCode,
                             onClearRecoveryCode = viewModel::clearRecoveryCode,
@@ -550,18 +587,16 @@ private fun AuthenticatedKchatShell(
                                 signOut(
                                     context = context,
                                     scope = scope,
-                                    forgetDevice = false,
                                     onBeforeSignOut = { viewModel.onBeforeSignOut() },
-                                    onSignOutComplete = { onSessionSignedOut(false) }
+                                    onSignOutComplete = { onSessionSignedOut(false, false) }
                                 )
                             },
                             onSignOutAndForgetDevice = {
                                 signOut(
                                     context = context,
                                     scope = scope,
-                                    forgetDevice = true,
                                     onBeforeSignOut = { viewModel.onBeforeSignOut() },
-                                    onSignOutComplete = { onSessionSignedOut(true) }
+                                    onSignOutComplete = { onSessionSignedOut(true, false) }
                                 )
                             },
                             onDeleteAccount = {
@@ -569,8 +604,9 @@ private fun AuthenticatedKchatShell(
                                     signOut(
                                         context = context,
                                         scope = scope,
-                                        forgetDevice = true,
-                                        onSignOutComplete = { onSessionSignedOut(true) }
+                                        onSignOutComplete = {
+                                            onSessionSignedOut(true, true)
+                                        }
                                     )
                                 }
                             },
@@ -618,7 +654,10 @@ private fun AuthenticatedKchatShell(
                                     activeTarget = currentTarget,
                                     onOpenPrivateChat = viewModel::openPrivateChat,
                                     onOpenGroupChat = viewModel::openGroupChat,
-                                    onOpenAiAssistant = { secondaryRoute = SecondaryRoute.AI_ASSISTANT },
+                                    onOpenAiAssistant = {
+                                        viewModel.startNewAiConversation()
+                                        secondaryRoute = SecondaryRoute.AI_ASSISTANT
+                                    },
                                     onOpenNewChatPicker = { showNewChatPicker = true },
                                     onOpenNewGroupDialog = { showNewGroupDialog = true },
                                     onOpenSettingsSection = { sec ->
@@ -660,23 +699,19 @@ private fun AuthenticatedKchatShell(
                                         viewModel.createVoiceStory(audio, caption, aud, allowShare, tags)
                                     },
                                     onAddAnotherAccount = {
-                                        onAddAnotherAccountClicked(
+                                        signOut(
                                             context = context,
-                                            onAuthSuccess = {
-                                                savedAccounts = appPrefs.getSavedAccounts()
-                                                viewModel.showToast("Account switched")
-                                            },
-                                            onAuthError = { msg -> viewModel.showToast(msg) },
-                                            scope = scope
+                                            scope = scope,
+                                            onBeforeSignOut = { viewModel.onBeforeSignOut() },
+                                            onSignOutComplete = { onSessionSignedOut(false, false) }
                                         )
                                     },
                                     onSignOut = {
                                         signOut(
                                             context = context,
                                             scope = scope,
-                                            forgetDevice = false,
                                             onBeforeSignOut = { viewModel.onBeforeSignOut() },
-                                            onSignOutComplete = { onSessionSignedOut(false) }
+                                            onSignOutComplete = { onSessionSignedOut(false, false) }
                                         )
                                     },
                                     pendingOutboxCount = pendingOutboxCount,

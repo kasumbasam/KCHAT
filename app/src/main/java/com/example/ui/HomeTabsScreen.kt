@@ -102,6 +102,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.example.util.AppPreferencesStore
+import kotlinx.coroutines.delay
 import com.example.R
 import com.example.data.CallRecord
 import com.example.data.ChannelItem
@@ -321,14 +323,13 @@ fun HomeTabsPane(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                KchatLogoMark(size = 30.dp)
                                 Text(
                                     text = "KCHAT",
                                     style = MaterialTheme.typography.headlineMedium.copy(
                                         letterSpacing = 1.5.sp,
                                         fontWeight = FontWeight.ExtraBold
                                     ),
-                                    color = palette.text
+                                    color = palette.accent
                                 )
                                 NetworkStatusChip(
                                     networkState = networkState,
@@ -425,6 +426,66 @@ fun HomeTabsPane(
                                     .fillMaxWidth()
                                     .testTag("home_search_input")
                             )
+
+                            val appPrefs = remember(context) { AppPreferencesStore(context.applicationContext) }
+                            var offlineSecondsUsed by remember { mutableStateOf(appPrefs.getOfflineChatSecondsToday()) }
+                            val offlineRemainingSec = (7200 - offlineSecondsUsed).coerceAtLeast(0)
+                            val offlineRemHours = offlineRemainingSec / 3600
+                            val offlineRemMins = (offlineRemainingSec % 3600) / 60
+
+                            LaunchedEffect(!networkState.isConnected) {
+                                if (!networkState.isConnected) {
+                                    while (!networkState.isConnected && appPrefs.hasOfflinePassTimeRemaining()) {
+                                        delay(30_000L)
+                                        appPrefs.addOfflineChatSeconds(30)
+                                        offlineSecondsUsed = appPrefs.getOfflineChatSecondsToday()
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                color = palette.panel2,
+                                shape = RoundedCornerShape(12.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, palette.accent.copy(alpha = 0.4f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "2-Hour Free Offline Chat Pass",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = palette.accent,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = if (offlineRemainingSec > 0) {
+                                                "Active today · $offlineRemHours hrs $offlineRemMins mins remaining offline"
+                                            } else {
+                                                "Daily 2-hour free offline pass used up. Resets tomorrow."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = palette.muted
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(palette.primaryBlue.copy(alpha = 0.2f))
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = if (offlineRemainingSec > 0) "OFFLINE FREE" else "LIMIT",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.accent,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
 
                             Box(
                                 modifier = Modifier
@@ -701,14 +762,13 @@ fun HomeTabsPane(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                KchatLogoMark(size = 30.dp)
                                 Text(
                                     text = "KCHAT",
                                     style = MaterialTheme.typography.headlineMedium.copy(
                                         letterSpacing = 1.5.sp,
                                         fontWeight = FontWeight.ExtraBold
                                     ),
-                                    color = palette.text
+                                    color = palette.accent
                                 )
                             }
                             IconButton(onClick = onOpenNewChatPicker) {

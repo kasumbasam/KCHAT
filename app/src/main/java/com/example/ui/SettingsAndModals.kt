@@ -308,11 +308,11 @@ fun SettingsHubTabContent(
                         onClick = onAddAnotherAccount,
                         colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White),
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().height(50.dp)
+                        modifier = Modifier.fillMaxWidth().height(50.dp).testTag("switch_phone_account_button")
                     ) {
                         Icon(Icons.Default.AccountCircle, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Switch or Add Google Account", fontWeight = FontWeight.Bold)
+                        Text("Switch Phone Number", fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
                         onClick = onSignOut,
@@ -401,6 +401,7 @@ fun ProfileSettingsScreen(
     onOpenTestUrl: (String) -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onAddAnotherAccount: () -> Unit,
+    onSwitchSavedAccount: (SavedAccountSummary) -> Unit = { onAddAnotherAccount() },
     onGenerateRecoveryCode: () -> Unit,
     onClearRecoveryCode: () -> Unit,
     onUnblockContact: (ContactEntry) -> Unit,
@@ -663,7 +664,7 @@ fun ProfileSettingsScreen(
                                 data = SettingsMenuRowData(
                                     section = SettingsSection.PRIVACY,
                                     title = "Privacy & Security",
-                                    subtitle = "Last seen, profile photo, status",
+                                    subtitle = "Last seen, profile photo, stories",
                                     icon = Icons.Default.Lock
                                 ),
                                 onClick = { section = SettingsSection.PRIVACY }
@@ -960,7 +961,7 @@ fun ProfileSettingsScreen(
                         onSelect = { onUpdateUserPreferences(mapOf("privacyPhoto" to it), null) }
                     )
                     PrivacyAudienceRow(
-                        label = "About Status",
+                        label = "About",
                         value = acc?.privacyAbout ?: "everyone",
                         onSelect = { onUpdateUserPreferences(mapOf("privacyAbout" to it), null) }
                     )
@@ -1099,7 +1100,8 @@ fun ProfileSettingsScreen(
                     },
                     onApplyAppIcon = onApplyAppIcon,
                     onOpenTestUrl = onOpenTestUrl,
-                    onAddAnotherAccount = onAddAnotherAccount
+                    onAddAnotherAccount = onAddAnotherAccount,
+                    onSwitchSavedAccount = onSwitchSavedAccount
                 )
             }
 

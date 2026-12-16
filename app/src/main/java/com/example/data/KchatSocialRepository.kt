@@ -20,6 +20,13 @@ class KchatSocialRepository(context: Context) {
     private val appContext = context.applicationContext
     private val useFirebase: Boolean
         get() = isFirebaseConfigured(appContext)
+
+    init {
+        if (!useFirebase) {
+            LocalKchatStore.init(appContext)
+        }
+    }
+
     private val db: FirebaseFirestore by lazy {
         KchatFirestoreProvider.getDatabase(appContext)
     }
@@ -36,6 +43,21 @@ class KchatSocialRepository(context: Context) {
             Log.e(TAG, "Operation $op failed at $path: ${e.message}", e)
         }
     }
+
+    fun initialCalls(uid: String): List<CallRecord> =
+        if (!useFirebase) LocalKchatStore.snapshotCalls(uid) else emptyList()
+
+    fun initialStories(uid: String): List<StoryItem> =
+        if (!useFirebase) LocalKchatStore.snapshotStories(uid) else emptyList()
+
+    fun initialChannels(): List<ChannelItem> =
+        if (!useFirebase) LocalKchatStore.snapshotChannels() else emptyList()
+
+    fun initialAiConversations(uid: String): List<AiConversation> =
+        if (!useFirebase) LocalKchatStore.snapshotAiConversations(uid) else emptyList()
+
+    fun initialAiMemories(uid: String): List<AiMemory> =
+        if (!useFirebase) LocalKchatStore.snapshotAiMemories(uid) else emptyList()
 
     // --- Calls ---
     fun observeCalls(uid: String): Flow<List<CallRecord>> =
@@ -404,10 +426,20 @@ class KchatSocialRepository(context: Context) {
         conversationId: String,
         userText: String,
         modelText: String,
-        newTitleIfFirst: String? = null
+        newTitleIfFirst: String? = null,
+        userMediaType: String = "text",
+        userMediaData: String? = null
     ): Result<Unit> = runCatching {
         if (!useFirebase) {
-            LocalKchatStore.saveAiTurn(uid, conversationId, userText, modelText, newTitleIfFirst)
+            LocalKchatStore.saveAiTurn(
+                uid = uid,
+                conversationId = conversationId,
+                userText = userText,
+                modelText = modelText,
+                newTitleIfFirst = newTitleIfFirst,
+                userMediaType = userMediaType,
+                userMediaData = userMediaData
+            )
             return@runCatching
         }
         val convoRef = db.collection("users").document(uid)
@@ -415,19 +447,23 @@ class KchatSocialRepository(context: Context) {
         val userMsgRef = convoRef.collection("messages").document(UUID.randomUUID().toString())
         val modelMsgRef = convoRef.collection("messages").document(UUID.randomUUID().toString())
 
-        userMsgRef.set(
-            mapOf(
-                "ownerId" to uid,
-                "role" to "user",
-                "content" to userText.take(30_000).ifBlank { " " },
-                "createdAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
+        val userPayload = mutableMapOf<String, Any>(
+            "ownerId" to uid,
+            "role" to "user",
+            "content" to userText.take(30_000).ifBlank { " " },
+            "mediaType" to userMediaType.take(20).ifBlank { "text" },
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        if (!userMediaData.isNullOrBlank()) {
+            userPayload["mediaData"] = userMediaData.take(450_000)
+        }
+        userMsgRef.set(userPayload).await()
         modelMsgRef.set(
             mapOf(
                 "ownerId" to uid,
                 "role" to "model",
                 "content" to modelText.take(30_000).ifBlank { "Done." },
+                "mediaType" to "text",
                 "createdAt" to FieldValue.serverTimestamp()
             )
         ).await()
@@ -443,6 +479,10 @@ class KchatSocialRepository(context: Context) {
     }.onFailure { e ->
         if (e is Exception) handleError(e, "users/$uid/ai_conversations/$conversationId/messages", OperationType.CREATE)
     }
+
+    fun observeAllAiMessagesByConversation(uid: String): Flow<Map<String, List<AiMessage>>> =
+        if (!useFirebase) LocalKchatStore.observeAllAiMessagesForUser(uid)
+        else kotlinx.coroutines.flow.flowOf(emptyMap())
 
     suspend fun deleteAiConversation(uid: String, conversationId: String): Result<Unit> = runCatching {
         if (!useFirebase) {

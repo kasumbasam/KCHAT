@@ -292,6 +292,8 @@ data class AiMessage(
     val ownerId: String = "",
     val role: String = "user",
     val content: String = "",
+    val mediaType: String = "text",
+    val mediaData: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 

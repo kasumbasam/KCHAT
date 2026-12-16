@@ -443,7 +443,8 @@ fun GeneralSettingsSection(
     onUpdateProfileQuick: (String, String) -> Unit,
     onApplyAppIcon: (String) -> Unit,
     onOpenTestUrl: (String) -> Unit,
-    onAddAnotherAccount: () -> Unit
+    onAddAnotherAccount: () -> Unit,
+    onSwitchSavedAccount: (SavedAccountSummary) -> Unit = { onAddAnotherAccount() }
 ) {
     val palette = LocalKchatPalette.current
     val currentLang = userAccount?.language ?: "en"
@@ -611,8 +612,8 @@ fun GeneralSettingsSection(
                     Icon(Icons.Default.AccountCircle, contentDescription = null, tint = if (isCurrent) palette.accent else palette.muted)
                     Column {
                         Text(acc.username, color = palette.text, style = MaterialTheme.typography.titleSmall)
-                        if (acc.email.isNotBlank()) {
-                            Text(acc.email, color = palette.muted, style = MaterialTheme.typography.bodySmall)
+                        if (acc.phoneNumber.isNotBlank() && acc.phoneNumber != acc.username) {
+                            Text(acc.phoneNumber, color = palette.muted, style = MaterialTheme.typography.bodySmall)
                         }
                         if (acc.rememberedDeviceName.isNotBlank()) {
                             Text("Remembered on ${acc.rememberedDeviceName}", color = palette.accent, style = MaterialTheme.typography.labelSmall)
@@ -622,7 +623,7 @@ fun GeneralSettingsSection(
                 if (isCurrent) {
                     Text("Active", color = palette.accent, style = MaterialTheme.typography.labelLarge)
                 } else {
-                    TextButton(onClick = onAddAnotherAccount) { Text("Switch") }
+                    TextButton(onClick = { onSwitchSavedAccount(acc) }) { Text("Switch") }
                 }
             }
         }
@@ -630,7 +631,7 @@ fun GeneralSettingsSection(
             onClick = onAddAnotherAccount,
             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB), contentColor = Color.White),
             modifier = Modifier.fillMaxWidth().testTag("add_another_account_button")
-        ) { Text("Add Another Account") }
+        ) { Text("Use Another Phone Number") }
     }
 }
 

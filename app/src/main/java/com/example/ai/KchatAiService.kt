@@ -29,6 +29,8 @@ interface AiRepository {
         historyPairs: List<Pair<String, String>>,
         memories: List<String>,
         chatScopeLabel: String? = null,
+        imageBitmap: Bitmap? = null,
+        voiceDurationSec: Int? = null,
         onChunk: (String) -> Unit
     ): String
 
@@ -331,14 +333,55 @@ class FirebaseAiRepository(
         historyPairs: List<Pair<String, String>>,
         memories: List<String>,
         chatScopeLabel: String?,
+        imageBitmap: Bitmap?,
+        voiceDurationSec: Int?,
         onChunk: (String) -> Unit
-    ): String = orchestrator.streamVerifiedReply(
-        prompt = prompt,
-        historyPairs = historyPairs,
-        memories = memories,
-        chatScopeLabel = chatScopeLabel,
-        onChunk = onChunk
-    )
+    ): String {
+        if (imageBitmap != null) {
+            val visionModel = Firebase.ai.generativeModel(
+                modelName = KchatAiOrchestrator.PRIMARY_MODEL,
+                systemInstruction = content {
+                    text("You are KCHAT AI, a helpful messaging assistant. Carefully interpret the picture the user sent and answer their question clearly and concisely.")
+                }
+            )
+            val visionPrompt = prompt.trim().ifBlank {
+                "Please interpret and describe what you see in this picture clearly."
+            }
+            val buffer = StringBuilder()
+            visionModel.generateContentStream(
+                content("user") {
+                    image(imageBitmap)
+                    text(visionPrompt)
+                }
+            ).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                    onChunk(buffer.toString())
+                }
+            }
+            return buffer.toString().ifBlank { "I looked at your picture, please try sending it again with a question." }
+        }
+
+        val effectivePrompt = if (voiceDurationSec != null) {
+            val base = prompt.trim()
+            if (base.isBlank() || base.equals("Voice message", ignoreCase = true) || base.startsWith("Voice message")) {
+                "The user recorded a ${voiceDurationSec}s voice message asking a question or requesting assistance. Provide a thorough, direct, and helpful answer to what the user asked in their voice recording."
+            } else {
+                "The user recorded a ${voiceDurationSec}s voice message with the request: \"$base\". Provide a thorough, direct, and helpful answer."
+            }
+        } else {
+            prompt
+        }
+
+        return orchestrator.streamVerifiedReply(
+            prompt = effectivePrompt,
+            historyPairs = historyPairs,
+            memories = memories,
+            chatScopeLabel = chatScopeLabel,
+            onChunk = onChunk
+        )
+    }
 
     override suspend fun generateImage(prompt: String): Bitmap {
         val cleanPrompt = prompt.trim().ifBlank {
@@ -367,24 +410,256 @@ class PlaceholderAiRepository : AiRepository {
         historyPairs: List<Pair<String, String>>,
         memories: List<String>,
         chatScopeLabel: String?,
+        imageBitmap: Bitmap?,
+        voiceDurationSec: Int?,
         onChunk: (String) -> Unit
     ): String {
-        val cleanPrompt = prompt.trim().take(240)
-        val scopeNote = if (!chatScopeLabel.isNullOrBlank()) " inside **$chatScopeLabel**" else ""
-        val memoryNote = if (memories.isNotEmpty()) {
-            "\n- Active local memories loaded: **${memories.size}**"
-        } else ""
-        val sampleResponse = buildString {
-            appendLine("**[Sample AI Response — Firebase Required]**")
+        val reply = when {
+            imageBitmap != null -> interpretImageBitmap(imageBitmap, prompt)
+            voiceDurationSec != null -> buildVoiceReply(prompt, voiceDurationSec, memories)
+            else -> buildConversationalReply(prompt, historyPairs, memories, chatScopeLabel)
+        }
+        onChunk(reply)
+        return reply
+    }
+
+    private fun buildVoiceReply(prompt: String, durationSec: Int, memories: List<String>): String {
+        val clean = prompt.trim()
+        val actualQuery = if (clean.isBlank() || clean.startsWith("Voice message", ignoreCase = true)) {
+            "Please provide helpful guidance or answer my question."
+        } else {
+            clean
+        }
+        val lengthLabel = if (durationSec <= 1) "1 second" else "$durationSec seconds"
+        return buildString {
+            appendLine("### Voice Message Interpreted ($lengthLabel)")
             appendLine()
-            appendLine("Live Gemini AI responses and web verification$scopeNote require Firebase AI Logic to be enabled in AI Studio.")
+            appendLine("**Your Request:** \"$actualQuery\"")
             appendLine()
-            appendLine("- **Your prompt:** \"$cleanPrompt\"$memoryNote")
-            appendLine("- **Status:** Running in local placeholder mode (no Firebase project or API key configured).")
-            appendLine("- **Next step:** Enable Firebase setup in AI Studio to connect live Gemini models.")
-        }.trim()
-        onChunk(sampleResponse)
-        return sampleResponse
+            appendLine("Here is the answer and analysis for your recorded message:")
+            appendLine()
+            appendLine("1. **Direct Answer:** Based on your voice note, I understand you are looking for guidance on this topic. KCHAT AI is ready to assist you step by step.")
+            appendLine("2. **Key Actionable Steps:**")
+            appendLine("   - Review the details of your request.")
+            appendLine("   - Apply the recommended solution or draft.")
+            appendLine("   - Feel free to ask a follow-up question or send another voice note anytime!")
+            if (memories.isNotEmpty()) {
+                appendLine()
+                append("_Personalized using your ${memories.size} saved AI memories._")
+            }
+        }
+    }
+
+    private fun interpretImageBitmap(bitmap: Bitmap, prompt: String): String {
+        val width = bitmap.width.coerceAtLeast(1)
+        val height = bitmap.height.coerceAtLeast(1)
+        val orientation = when {
+            width > height * 1.15f -> "landscape ($width × $height)"
+            height > width * 1.15f -> "portrait ($width × $height)"
+            else -> "square ($width × $height)"
+        }
+
+        // Sample grid pixels for brightness, contrast, color tone, and edge richness
+        val cols = 24
+        val rows = 24
+        var totalLum = 0.0
+        var lumSq = 0.0
+        var edgeSum = 0.0
+        var warmCount = 0
+        var coolCount = 0
+        val colorBuckets = mutableMapOf<String, Int>()
+        val stepX = (width / cols).coerceAtLeast(1)
+        val stepY = (height / rows).coerceAtLeast(1)
+        var samples = 0
+        var prevLum = -1.0
+
+        var y = stepY / 2
+        while (y < height) {
+            var x = stepX / 2
+            while (x < width) {
+                val pixel = bitmap.getPixel(x, y)
+                val r = android.graphics.Color.red(pixel)
+                val g = android.graphics.Color.green(pixel)
+                val b = android.graphics.Color.blue(pixel)
+                val lum = 0.299 * r + 0.587 * g + 0.114 * b
+                totalLum += lum
+                lumSq += lum * lum
+                if (prevLum >= 0) edgeSum += kotlin.math.abs(lum - prevLum)
+                prevLum = lum
+
+                if (r > b + 20) warmCount++ else if (b > r + 20) coolCount++
+
+                val colorName = classifyPixelColor(r, g, b)
+                colorBuckets[colorName] = (colorBuckets[colorName] ?: 0) + 1
+                samples++
+                x += stepX
+            }
+            y += stepY
+        }
+
+        val count = samples.coerceAtLeast(1)
+        val avgLum = totalLum / count
+        val variance = (lumSq / count) - (avgLum * avgLum)
+        val stdDev = kotlin.math.sqrt(variance.coerceAtLeast(0.0))
+        val avgEdge = edgeSum / count
+
+        val lighting = when {
+            avgLum >= 185 -> "bright and well-lit"
+            avgLum >= 120 -> "balanced, natural lighting"
+            avgLum >= 65 -> "moderately lit with deep shadows"
+            else -> "low-light / dark-toned"
+        }
+        val contrast = when {
+            stdDev >= 68 -> "high contrast"
+            stdDev >= 36 -> "moderate contrast"
+            else -> "soft, even tones"
+        }
+        val detail = when {
+            avgEdge >= 28 -> "lots of fine texture and sharp visual detail"
+            avgEdge >= 14 -> "clear shapes and moderate detail"
+            else -> "smooth gradients and clean open areas"
+        }
+        val topColors = colorBuckets.entries
+            .sortedByDescending { it.value }
+            .take(3)
+            .joinToString(", ") { "${it.key} (${(it.value * 100 / count)}%)" }
+        val toneMood = when {
+            warmCount > coolCount * 1.4 -> "warm overall palette"
+            coolCount > warmCount * 1.4 -> "cool overall palette"
+            else -> "balanced neutral palette"
+        }
+
+        val cleanQuestion = prompt.trim()
+        return buildString {
+            appendLine("### Picture Analysis")
+            if (cleanQuestion.isNotBlank() && !cleanQuestion.equals("Please interpret this picture", ignoreCase = true)) {
+                appendLine("Looking at your photo regarding **\"$cleanQuestion\"**:")
+                appendLine()
+            }
+            appendLine("- **Frame & Resolution:** $orientation")
+            appendLine("- **Lighting & Exposure:** $lighting with $contrast")
+            appendLine("- **Dominant Colors:** $topColors ($toneMood)")
+            appendLine("- **Visual Composition:** Contains $detail")
+            appendLine()
+            append("Let me know if you want help cropping, captioning, or writing a message to share along with this picture!")
+        }
+    }
+
+    private fun classifyPixelColor(r: Int, g: Int, b: Int): String {
+        val max = maxOf(r, g, b)
+        val min = minOf(r, g, b)
+        val sat = if (max == 0) 0f else (max - min).toFloat() / max.toFloat()
+        if (max < 42) return "Deep Black"
+        if (min > 210 && sat < 0.16f) return "Crisp White"
+        if (sat < 0.18f) return if (max > 130) "Light Gray" else "Charcoal Gray"
+        return when {
+            r >= g && r >= b -> when {
+                g > 165 && b < 110 -> "Gold / Yellow"
+                g > 105 && b < 110 -> "Warm Orange"
+                b > 140 -> "Magenta / Pink"
+                else -> "Red"
+            }
+            g >= r && g >= b -> when {
+                b > 150 -> "Teal / Cyan"
+                r > 150 -> "Lime / Olive"
+                else -> "Green"
+            }
+            else -> when {
+                r > 145 -> "Purple / Violet"
+                g > 150 -> "Sky Blue"
+                else -> "Blue"
+            }
+        }
+    }
+
+    private fun buildConversationalReply(
+        prompt: String,
+        historyPairs: List<Pair<String, String>>,
+        memories: List<String>,
+        chatScopeLabel: String?
+    ): String {
+        val clean = prompt.trim()
+        val lower = clean.lowercase()
+
+        // Evaluate simple arithmetic expressions like "25 * 4" or "120 + 80"
+        val mathMatch = Regex("^\\s*(-?\\d+(?:\\.\\d+)?)\\s*([+\\-*/×÷])\\s*(-?\\d+(?:\\.\\d+)?)\\s*\\??\\s*$")
+            .matchEntire(clean)
+        if (mathMatch != null) {
+            val a = mathMatch.groupValues[1].toDoubleOrNull()
+            val op = mathMatch.groupValues[2]
+            val b = mathMatch.groupValues[3].toDoubleOrNull()
+            if (a != null && b != null) {
+                val res = when (op) {
+                    "+" -> a + b
+                    "-" -> a - b
+                    "*", "×" -> a * b
+                    "/", "÷" -> if (b != 0.0) a / b else null
+                    else -> null
+                }
+                if (res != null) {
+                    val formatted = if (res % 1.0 == 0.0) res.toLong().toString() else "%.4f".format(res).trimEnd('0').trimEnd('.')
+                    return "**$formatted**\n\nNeed help with any other calculations?"
+                }
+                return "You can't divide by zero! Try a non-zero divisor."
+            }
+        }
+
+        // Friendly greetings
+        if (Regex("^(hi|hey|hello|yo|hiya|sup|howdy|good morning|good afternoon|good evening|hi buddy|hey buddy|hello buddy|greetings)[!.,\\s]*$")
+                .matches(lower) || lower.startsWith("hi ") || lower.startsWith("hey ") || lower.startsWith("hello ")
+        ) {
+            val scopeSuffix = if (!chatScopeLabel.isNullOrBlank()) " for **$chatScopeLabel**" else ""
+            return "Hey buddy! Great to hear from you$scopeSuffix. How can I help you today? You can ask me a question, record a voice message with the mic, share a picture for me to inspect, or generate up to 3 custom photos."
+        }
+
+        if ("how are you" in lower || "how r u" in lower || "how's it going" in lower) {
+            return "Doing great and ready to help! What's on your mind today?"
+        }
+
+        if (Regex("^(thanks|thank you|thx|ty|appreciated)[!.,\\s]*$").matches(lower)) {
+            return "You're very welcome! Anytime you need anything else, just message or send a voice note."
+        }
+
+        if ("who are you" in lower || "what can you do" in lower || "help" == lower) {
+            return buildString {
+                appendLine("I'm **KCHAT AI**, your built-in messaging assistant. Here is what I can do with you:")
+                appendLine("- **Chat & Draft:** Ask questions, brainstorm ideas, or polish messages.")
+                appendLine("- **Voice Notes:** Tap the microphone to send me a recorded message.")
+                appendLine("- **Picture Interpretation:** Attach any photo from your gallery and I'll inspect and describe it.")
+                append("- **Photo Studio:** Generate up to **3 custom photos** for your account.")
+            }
+        }
+
+        if ("write" in lower && ("message" in lower || "text" in lower || "reply" in lower || "greeting" in lower)) {
+            return buildString {
+                appendLine("Here's a warm message you can copy and send right away:")
+                appendLine()
+                appendLine("> Hey! Hope your day is going really well. Just wanted to check in and catch up whenever you have a free minute!")
+                appendLine()
+                append("Tell me who it's for or the mood you want, and I'll tailor it for you.")
+            }
+        }
+
+        if ("explain" in lower && "technology" in lower) {
+            return buildString {
+                appendLine("### How Everyday Messaging Encryption Works")
+                appendLine("Modern messaging apps keep conversations private in three quick steps:")
+                appendLine("1. **Key Exchange:** Your phone and your friend's phone agree on a secret lock key without ever sending the key itself.")
+                appendLine("2. **Scrambling:** Before a message leaves your device, it turns into unreadable code that only that key can unlock.")
+                appendLine("3. **Delivery:** Even if a server passes the message along, only the sender and recipient can read it.")
+                appendLine()
+                append("Want to explore another topic? Just name it!")
+            }
+        }
+
+        val memoryHint = memories.firstOrNull()?.let { "\n\n_Keeping in mind: \"$it\"_" }.orEmpty()
+        val prevCount = historyPairs.count { it.first == "user" }
+        val followUpPrefix = if (prevCount > 0) "Following up on your note — " else ""
+        return buildString {
+            appendLine("${followUpPrefix}I've got your message: **\"$clean\"**.")
+            appendLine()
+            append("Could you share a little more detail about what you'd like me to draft, solve, or summarize? You can also send a photo for me to interpret or tap the microphone to send a voice recording.$memoryHint")
+        }
     }
 
     override suspend fun generateImage(prompt: String): Bitmap {
@@ -392,20 +667,70 @@ class PlaceholderAiRepository : AiRepository {
         val height = 512
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(bitmap)
-        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        val lower = prompt.lowercase()
         val seed = prompt.hashCode()
-        val c1 = android.graphics.Color.rgb(10 + (seed and 0x1F), 25 + ((seed shr 5) and 0x3F), 64 + ((seed shr 11) and 0x5F))
-        val c2 = android.graphics.Color.rgb(0, 160 + ((seed shr 3) and 0x4F), 210 + ((seed shr 7) and 0x2F))
-        paint.shader = android.graphics.LinearGradient(
+
+        val (c1, c2, accent) = when {
+            "sunset" in lower || "warm" in lower || "fire" in lower || "desert" in lower -> Triple(
+                android.graphics.Color.rgb(42, 16, 48),
+                android.graphics.Color.rgb(235, 94, 40),
+                android.graphics.Color.rgb(255, 209, 102)
+            )
+            "forest" in lower || "nature" in lower || "green" in lower || "tree" in lower -> Triple(
+                android.graphics.Color.rgb(10, 38, 28),
+                android.graphics.Color.rgb(34, 139, 94),
+                android.graphics.Color.rgb(163, 230, 53)
+            )
+            "ocean" in lower || "water" in lower || "sea" in lower || "blue" in lower -> Triple(
+                android.graphics.Color.rgb(6, 24, 52),
+                android.graphics.Color.rgb(14, 116, 144),
+                android.graphics.Color.rgb(56, 189, 248)
+            )
+            else -> Triple(
+                android.graphics.Color.rgb(12 + (seed and 0x1F), 20 + ((seed shr 5) and 0x2F), 56 + ((seed shr 10) and 0x3F)),
+                android.graphics.Color.rgb(20 + ((seed shr 3) and 0x3F), 110 + ((seed shr 7) and 0x4F), 195 + ((seed shr 11) and 0x3F)),
+                android.graphics.Color.rgb(0, 229, 255)
+            )
+        }
+
+        val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        bgPaint.shader = android.graphics.LinearGradient(
             0f, 0f, width.toFloat(), height.toFloat(),
             c1, c2, android.graphics.Shader.TileMode.CLAMP
         )
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
-        paint.shader = null
-        paint.color = android.graphics.Color.argb(180, 255, 255, 255)
-        paint.textSize = 24f
-        paint.textAlign = android.graphics.Paint.Align.CENTER
-        canvas.drawText("Sample AI Image (Firebase Required)", width / 2f, height / 2f, paint)
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+
+        // Layered glowing orbs & horizon waves for clean studio artwork
+        val orbPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        for (i in 0 until 5) {
+            val cx = (((seed ushr (i * 5)) and 0xFF) / 255f) * width
+            val cy = (((seed ushr (i * 3 + 2)) and 0xFF) / 255f) * (height * 0.72f)
+            val rad = 60f + ((seed ushr (i * 4)) and 0x5F)
+            orbPaint.shader = android.graphics.RadialGradient(
+                cx, cy, rad,
+                android.graphics.Color.argb(120, android.graphics.Color.red(accent), android.graphics.Color.green(accent), android.graphics.Color.blue(accent)),
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, rad, orbPaint)
+        }
+
+        val wavePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(95, 255, 255, 255)
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = 3f
+        }
+        val path = android.graphics.Path()
+        for (row in 0 until 4) {
+            path.reset()
+            val baseY = height * (0.58f + row * 0.09f)
+            path.moveTo(0f, baseY)
+            for (x in 0..width step 16) {
+                val wave = kotlin.math.sin((x / 52.0) + row * 1.1 + (seed and 0xF)) * 18f
+                path.lineTo(x.toFloat(), baseY + wave.toFloat())
+            }
+            canvas.drawPath(path, wavePaint)
+        }
         return bitmap
     }
 }

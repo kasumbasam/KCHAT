@@ -1,5 +1,6 @@
 package com.example.data
 
+import android.content.Context
 import com.example.auth.KchatAuthUser
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.flow.Flow
@@ -8,11 +9,17 @@ import kotlinx.coroutines.flow.map
 import java.util.UUID
 
 /**
- * In-memory local data store used when Firebase is not configured.
- * Preserves all KCHAT chats, groups, contacts, calls, stories, channels, and AI history locally per session.
+ * Local device data store used when Firebase is not configured.
+ * Hydrates synchronously from disk and persists all chats, groups, contacts,
+ * calls, stories, channels, and AI history across app closes.
  */
 object LocalKchatStore {
     private fun nowTs(): Timestamp = Timestamp.now()
+
+    @Volatile
+    private var appContext: Context? = null
+    @Volatile
+    private var hydrated = false
 
     private val users = MutableStateFlow<Map<String, UserAccount>>(emptyMap())
     private val profiles = MutableStateFlow(seedProfiles())
@@ -28,6 +35,56 @@ object LocalKchatStore {
     private val aiConversations = MutableStateFlow<Map<String, Map<String, AiConversation>>>(emptyMap())
     private val aiMessages = MutableStateFlow<Map<String, Map<String, List<AiMessage>>>>(emptyMap())
     private val aiMemories = MutableStateFlow<Map<String, List<AiMemory>>>(emptyMap())
+
+    @Synchronized
+    fun init(context: Context) {
+        val ctx = context.applicationContext
+        appContext = ctx
+        if (hydrated) return
+        hydrated = true
+        val snapshot = LocalKchatPersistence.load(ctx) ?: return
+        users.value = snapshot.users.mapValues { it.value.toModel() }
+        if (snapshot.profiles.isNotEmpty()) {
+            profiles.value = snapshot.profiles.mapValues { it.value.toModel() }
+        }
+        contactsByOwner.value = snapshot.contactsByOwner.mapValues { (_, m) -> m.mapValues { it.value.toModel() } }
+        privateChats.value = snapshot.privateChats.mapValues { it.value.toModel() }
+        privateMessages.value = snapshot.privateMessages.mapValues { (_, list) -> list.map { it.toModel() } }
+        groups.value = snapshot.groups.mapValues { it.value.toModel() }
+        groupMessages.value = snapshot.groupMessages.mapValues { (_, list) -> list.map { it.toModel() } }
+        calls.value = snapshot.calls.mapValues { it.value.toModel() }
+        if (snapshot.stories.isNotEmpty()) {
+            stories.value = snapshot.stories.mapValues { it.value.toModel() }
+        }
+        storyReplies.value = snapshot.storyReplies.mapValues { (_, list) -> list.map { it.toModel() } }
+        if (snapshot.channels.isNotEmpty()) {
+            channels.value = snapshot.channels.mapValues { it.value.toModel() }
+        }
+        aiConversations.value = snapshot.aiConversations.mapValues { (_, m) -> m.mapValues { it.value.toModel() } }
+        aiMessages.value = snapshot.aiMessages.mapValues { (_, m) -> m.mapValues { (_, list) -> list.map { it.toModel() } } }
+        aiMemories.value = snapshot.aiMemories.mapValues { (_, list) -> list.map { it.toModel() } }
+    }
+
+    private fun persistAsync() {
+        val ctx = appContext ?: return
+        val snapshot = LocalKchatSnapshot(
+            users = users.value.mapValues { it.value.toDto() },
+            profiles = profiles.value.mapValues { it.value.toDto() },
+            contactsByOwner = contactsByOwner.value.mapValues { (_, m) -> m.mapValues { it.value.toDto() } },
+            privateChats = privateChats.value.mapValues { it.value.toDto() },
+            privateMessages = privateMessages.value.mapValues { (_, list) -> list.map { it.toDto() } },
+            groups = groups.value.mapValues { it.value.toDto() },
+            groupMessages = groupMessages.value.mapValues { (_, list) -> list.map { it.toDto() } },
+            calls = calls.value.mapValues { it.value.toDto() },
+            stories = stories.value.mapValues { it.value.toDto() },
+            storyReplies = storyReplies.value.mapValues { (_, list) -> list.map { it.toDto() } },
+            channels = channels.value.mapValues { it.value.toDto() },
+            aiConversations = aiConversations.value.mapValues { (_, m) -> m.mapValues { it.value.toDto() } },
+            aiMessages = aiMessages.value.mapValues { (_, m) -> m.mapValues { (_, list) -> list.map { it.toDto() } } },
+            aiMemories = aiMemories.value.mapValues { (_, list) -> list.map { it.toDto() } }
+        )
+        LocalKchatPersistence.saveAsync(ctx, snapshot)
+    }
 
     private fun seedProfiles(): Map<String, PublicProfile> {
         val ts = nowTs()
@@ -110,8 +167,9 @@ object LocalKchatStore {
     @Synchronized
     fun ensureUserInitialized(user: KchatAuthUser, trustedDeviceLabel: String) {
         val uid = user.uid
+        val cleanPhone = user.phoneNumber?.trim()?.take(30).orEmpty()
         val rawName = user.displayName?.trim().takeIf { !it.isNullOrBlank() }
-            ?: user.email?.substringBefore('@')?.trim().takeIf { !it.isNullOrBlank() }
+            ?: cleanPhone.takeIf { it.isNotBlank() }
             ?: "KCHAT User"
         val cleanName = rawName.take(40)
         val ts = nowTs()
@@ -122,13 +180,19 @@ object LocalKchatStore {
                 id = uid,
                 userId = uid,
                 username = cleanName,
+                phoneNumber = cleanPhone,
                 linkedDevices = listOf(trustedDeviceLabel),
                 createdAt = ts,
                 updatedAt = ts
             ))
         } else {
             val updatedDevices = (listOf(trustedDeviceLabel) + existingUser.linkedDevices).distinct().take(10)
-            users.value = users.value + (uid to existingUser.copy(linkedDevices = updatedDevices, updatedAt = ts))
+            val updatedPhone = existingUser.phoneNumber.ifBlank { cleanPhone }
+            users.value = users.value + (uid to existingUser.copy(
+                phoneNumber = updatedPhone,
+                linkedDevices = updatedDevices,
+                updatedAt = ts
+            ))
         }
 
         val existingProfile = profiles.value[uid]
@@ -217,14 +281,41 @@ object LocalKchatStore {
                 } else st
             }
         }
+        persistAsync()
     }
 
     fun removeLinkedDevice(uid: String, currentDevices: List<String>, deviceToRemove: String) {
         val next = currentDevices.filter { it != deviceToRemove }.take(10)
         users.value[uid]?.let { cur ->
             users.value = users.value + (uid to cur.copy(linkedDevices = next, updatedAt = nowTs()))
+            persistAsync()
         }
     }
+
+    fun snapshotUserAccount(uid: String): UserAccount? = users.value[uid]
+    fun snapshotPublicProfiles(): List<PublicProfile> = profiles.value.values.sortedBy { it.usernameLower }
+    fun snapshotContacts(uid: String): List<ContactEntry> =
+        contactsByOwner.value[uid].orEmpty().values.sortedBy { it.contactUsername.lowercase() }
+    fun snapshotPrivateChats(uid: String): List<PrivateChat> =
+        privateChats.value.values.filter { it.participantUids.contains(uid) }
+            .sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+    fun snapshotGroups(uid: String): List<ChatGroup> =
+        groups.value.values.filter { it.memberUids.contains(uid) }
+            .sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+    fun snapshotCalls(uid: String): List<CallRecord> =
+        calls.value.values.filter { it.participantUids.contains(uid) }
+            .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+    fun snapshotStories(uid: String): List<StoryItem> {
+        val now = System.currentTimeMillis()
+        return stories.value.values.filter { it.visibleToUids.contains(uid) && it.expiresAtMillis > now }
+            .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+    }
+    fun snapshotChannels(): List<ChannelItem> =
+        channels.value.values.filter { it.publicChannel }.sortedByDescending { it.followerCount }
+    fun snapshotAiConversations(uid: String): List<AiConversation> =
+        aiConversations.value[uid].orEmpty().values.sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+    fun snapshotAiMemories(uid: String): List<AiMemory> =
+        aiMemories.value[uid].orEmpty().sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
 
     fun observeUserAccount(uid: String): Flow<UserAccount?> = users.map { it[uid] }
 
@@ -298,6 +389,7 @@ object LocalKchatStore {
                 updatedAt = ts
             ))
         }
+        persistAsync()
     }
 
     fun updateOnlinePresence(uid: String, online: Boolean, lastSeenLabel: String) {
@@ -307,6 +399,7 @@ object LocalKchatStore {
                 lastSeenLabel = lastSeenLabel.take(80),
                 updatedAt = nowTs()
             ))
+            persistAsync()
         }
     }
 
@@ -352,6 +445,7 @@ object LocalKchatStore {
             }
         }
         users.value = users.value + (uid to next)
+        persistAsync()
     }
 
     fun generateRecoveryHint(uid: String): String {
@@ -359,6 +453,7 @@ object LocalKchatStore {
         val hint = "Code ending in ${code.takeLast(4)} (saved)"
         users.value[uid]?.let { cur ->
             users.value = users.value + (uid to cur.copy(recoveryCodeHint = hint, updatedAt = nowTs()))
+            persistAsync()
         }
         return code
     }
@@ -420,11 +515,13 @@ object LocalKchatStore {
             )
         }
         contactsByOwner.value = contactsByOwner.value + (ownerUid to (ownerMap + (targetProfile.userId to updated)))
+        persistAsync()
     }
 
     fun removeContact(ownerUid: String, contactUid: String) {
         val ownerMap = contactsByOwner.value[ownerUid].orEmpty()
         contactsByOwner.value = contactsByOwner.value + (ownerUid to (ownerMap - contactUid))
+        persistAsync()
     }
 
     fun sendPrivateMessage(
@@ -491,6 +588,7 @@ object LocalKchatStore {
             updatedAt = ts
         )
         privateMessages.value = privateMessages.value + (chatId to (privateMessages.value[chatId].orEmpty() + msg))
+        persistAsync()
         return chatId
     }
 
@@ -510,6 +608,7 @@ object LocalKchatStore {
             privateChats.value[chatId]?.let { chat ->
                 privateChats.value = privateChats.value + (chatId to chat.copy(lastMessageStatus = targetStatus, updatedAt = ts))
             }
+            persistAsync()
         }
     }
 
@@ -518,6 +617,7 @@ object LocalKchatStore {
         privateMessages.value = privateMessages.value + (chatId to privateMessages.value[chatId].orEmpty().map {
             if (it.id == messageId) it.copy(text = newText.take(10_000), edited = true, updatedAt = ts) else it
         })
+        persistAsync()
     }
 
     fun revokePrivateMessage(chatId: String, messageId: String) {
@@ -528,6 +628,7 @@ object LocalKchatStore {
         privateChats.value[chatId]?.let { chat ->
             privateChats.value = privateChats.value + (chatId to chat.copy(lastMessageText = "This message was deleted", updatedAt = ts))
         }
+        persistAsync()
     }
 
     fun hidePrivateMessageForMe(chatId: String, messageId: String, uid: String) {
@@ -535,6 +636,7 @@ object LocalKchatStore {
         privateMessages.value = privateMessages.value + (chatId to privateMessages.value[chatId].orEmpty().map {
             if (it.id == messageId) it.copy(hiddenBy = (it.hiddenBy + uid).distinct(), updatedAt = ts) else it
         })
+        persistAsync()
     }
 
     fun togglePinPrivateMessage(chatId: String, message: PrivateMessage) {
@@ -550,6 +652,7 @@ object LocalKchatStore {
                 updatedAt = ts
             ))
         }
+        persistAsync()
     }
 
     fun toggleStarPrivateMessage(chatId: String, message: PrivateMessage) {
@@ -557,6 +660,7 @@ object LocalKchatStore {
         privateMessages.value = privateMessages.value + (chatId to privateMessages.value[chatId].orEmpty().map {
             if (it.id == message.id) it.copy(starred = !message.starred, updatedAt = ts) else it
         })
+        persistAsync()
     }
 
     fun clearPrivateChatForMe(chatId: String, uid: String) {
@@ -564,6 +668,7 @@ object LocalKchatStore {
         privateMessages.value = privateMessages.value + (chatId to privateMessages.value[chatId].orEmpty().map {
             it.copy(hiddenBy = (it.hiddenBy + uid).distinct(), updatedAt = ts)
         })
+        persistAsync()
     }
 
     fun createGroup(creatorUid: String, creatorName: String, groupName: String, members: List<PublicProfile>): String {
@@ -588,6 +693,7 @@ object LocalKchatStore {
             createdAt = ts,
             updatedAt = ts
         ))
+        persistAsync()
         return groupId
     }
 
@@ -600,6 +706,7 @@ object LocalKchatStore {
                 description = description.trim().take(300),
                 updatedAt = nowTs()
             ))
+            persistAsync()
         }
     }
 
@@ -613,6 +720,7 @@ object LocalKchatStore {
                     memberNames = cur.memberNames + toAdd.map { it.username.take(40).ifBlank { "Member" } },
                     updatedAt = nowTs()
                 ))
+                persistAsync()
             }
         }
     }
@@ -627,6 +735,7 @@ object LocalKchatStore {
                 voiceChatParticipantUids = participants,
                 updatedAt = nowTs()
             ))
+            persistAsync()
         }
     }
 
@@ -639,6 +748,7 @@ object LocalKchatStore {
                 voiceChatParticipantUids = remaining,
                 updatedAt = nowTs()
             ))
+            persistAsync()
         }
     }
 
@@ -649,6 +759,7 @@ object LocalKchatStore {
                 wallpaper = wallpaper.take(80),
                 updatedAt = nowTs()
             ))
+            persistAsync()
         }
     }
 
@@ -693,6 +804,7 @@ object LocalKchatStore {
                 updatedAt = ts
             ))
         }
+        persistAsync()
     }
 
     fun editGroupMessage(groupId: String, messageId: String, newText: String) {
@@ -700,6 +812,7 @@ object LocalKchatStore {
         groupMessages.value = groupMessages.value + (groupId to groupMessages.value[groupId].orEmpty().map {
             if (it.id == messageId) it.copy(text = newText.take(10_000), edited = true, updatedAt = ts) else it
         })
+        persistAsync()
     }
 
     fun revokeGroupMessage(groupId: String, messageId: String) {
@@ -707,6 +820,7 @@ object LocalKchatStore {
         groupMessages.value = groupMessages.value + (groupId to groupMessages.value[groupId].orEmpty().map {
             if (it.id == messageId) it.copy(text = "This message was deleted", revoked = true, updatedAt = ts) else it
         })
+        persistAsync()
     }
 
     fun togglePinGroupMessage(groupId: String, message: GroupMessage) {
@@ -721,6 +835,7 @@ object LocalKchatStore {
                 updatedAt = ts
             ))
         }
+        persistAsync()
     }
 
     fun toggleStarGroupMessage(groupId: String, message: GroupMessage) {
@@ -728,6 +843,7 @@ object LocalKchatStore {
         groupMessages.value = groupMessages.value + (groupId to groupMessages.value[groupId].orEmpty().map {
             if (it.id == message.id) it.copy(starred = !message.starred, updatedAt = ts) else it
         })
+        persistAsync()
     }
 
     fun deleteAccountData(uid: String) {
@@ -737,6 +853,7 @@ object LocalKchatStore {
         aiMemories.value = aiMemories.value - uid
         profiles.value = profiles.value - uid
         users.value = users.value - uid
+        persistAsync()
     }
 
     // --- Social: Calls, Stories, Channels, AI Persistence ---
@@ -763,6 +880,7 @@ object LocalKchatStore {
             updatedAt = ts
         )
         calls.value = calls.value + (id to record)
+        persistAsync()
         return record
     }
 
@@ -773,6 +891,7 @@ object LocalKchatStore {
                 durationSeconds = durationSeconds.coerceAtLeast(0L),
                 updatedAt = nowTs()
             ))
+            persistAsync()
         }
     }
 
@@ -832,12 +951,14 @@ object LocalKchatStore {
             updatedAt = ts
         )
         stories.value = stories.value + (id to item)
+        persistAsync()
         return id
     }
 
     fun markStoryViewed(storyId: String, uid: String) {
         stories.value[storyId]?.let { cur ->
             stories.value = stories.value + (storyId to cur.copy(viewedBy = (cur.viewedBy + uid).distinct(), updatedAt = nowTs()))
+            persistAsync()
         }
     }
 
@@ -845,6 +966,7 @@ object LocalKchatStore {
         stories.value[story.id]?.let { cur ->
             val next = if (cur.likedBy.contains(uid)) cur.likedBy - uid else (cur.likedBy + uid).distinct()
             stories.value = stories.value + (story.id to cur.copy(likedBy = next.take(100), updatedAt = nowTs()))
+            persistAsync()
         }
     }
 
@@ -871,11 +993,13 @@ object LocalKchatStore {
         stories.value[story.id]?.let { cur ->
             stories.value = stories.value + (story.id to cur.copy(replyCount = cur.replyCount + 1L, updatedAt = ts))
         }
+        persistAsync()
     }
 
     fun deleteStory(storyId: String) {
         stories.value = stories.value - storyId
         storyReplies.value = storyReplies.value - storyId
+        persistAsync()
     }
 
     fun observeChannels(): Flow<List<ChannelItem>> =
@@ -901,6 +1025,7 @@ object LocalKchatStore {
             createdAt = ts,
             updatedAt = ts
         ))
+        persistAsync()
         return id
     }
 
@@ -914,6 +1039,7 @@ object LocalKchatStore {
                 followerCount = nextCount,
                 updatedAt = nowTs()
             ))
+            persistAsync()
         }
     }
 
@@ -923,6 +1049,7 @@ object LocalKchatStore {
                 lastUpdateText = text.trim().take(500),
                 updatedAt = nowTs()
             ))
+            persistAsync()
         }
     }
 
@@ -955,16 +1082,27 @@ object LocalKchatStore {
         )
         val userConvos = aiConversations.value[uid].orEmpty()
         aiConversations.value = aiConversations.value + (uid to (userConvos + (id to convo)))
+        persistAsync()
         return id
     }
 
-    fun saveAiTurn(uid: String, conversationId: String, userText: String, modelText: String, newTitleIfFirst: String?) {
+    fun saveAiTurn(
+        uid: String,
+        conversationId: String,
+        userText: String,
+        modelText: String,
+        newTitleIfFirst: String?,
+        userMediaType: String = "text",
+        userMediaData: String? = null
+    ) {
         val ts = nowTs()
         val userMsg = AiMessage(
             id = UUID.randomUUID().toString(),
             ownerId = uid,
             role = "user",
             content = userText.take(30_000).ifBlank { " " },
+            mediaType = userMediaType.take(20).ifBlank { "text" },
+            mediaData = userMediaData?.take(450_000),
             createdAt = ts
         )
         val modelMsg = AiMessage(
@@ -972,6 +1110,8 @@ object LocalKchatStore {
             ownerId = uid,
             role = "model",
             content = modelText.take(30_000).ifBlank { "Done." },
+            mediaType = "text",
+            mediaData = null,
             createdAt = Timestamp(ts.seconds, (ts.nanoseconds + 1000).coerceAtMost(999_999_999))
         )
         val userMap = aiMessages.value[uid].orEmpty()
@@ -986,11 +1126,16 @@ object LocalKchatStore {
             )
             aiConversations.value = aiConversations.value + (uid to (userConvos + (conversationId to updated)))
         }
+        persistAsync()
     }
+
+    fun observeAllAiMessagesForUser(uid: String): Flow<Map<String, List<AiMessage>>> =
+        aiMessages.map { it[uid].orEmpty() }
 
     fun deleteAiConversation(uid: String, conversationId: String) {
         aiConversations.value = aiConversations.value + (uid to (aiConversations.value[uid].orEmpty() - conversationId))
         aiMessages.value = aiMessages.value + (uid to (aiMessages.value[uid].orEmpty() - conversationId))
+        persistAsync()
     }
 
     fun addAiMemory(uid: String, memory: String) {
@@ -1003,9 +1148,11 @@ object LocalKchatStore {
             createdAt = nowTs()
         )
         aiMemories.value = aiMemories.value + (uid to (aiMemories.value[uid].orEmpty() + entry))
+        persistAsync()
     }
 
     fun deleteAiMemory(uid: String, memoryId: String) {
         aiMemories.value = aiMemories.value + (uid to aiMemories.value[uid].orEmpty().filterNot { it.id == memoryId })
+        persistAsync()
     }
 }

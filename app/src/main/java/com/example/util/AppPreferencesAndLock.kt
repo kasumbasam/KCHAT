@@ -13,7 +13,7 @@ import java.util.UUID
 data class SavedAccountSummary(
     val uid: String,
     val username: String,
-    val email: String,
+    val phoneNumber: String = "",
     val lastActiveMs: Long = 0L,
     val rememberedDeviceName: String = ""
 )
@@ -26,6 +26,10 @@ class AppPreferencesStore(context: Context) {
     var hasSeenWelcome: Boolean
         get() = prefs.getBoolean("has_seen_welcome", false)
         set(value) = prefs.edit().putBoolean("has_seen_welcome", value).apply()
+
+    var isSessionActive: Boolean
+        get() = prefs.getBoolean("is_session_active", false)
+        set(value) = prefs.edit().putBoolean("is_session_active", value).apply()
 
     var rememberAccountAndDevice: Boolean
         get() = prefs.getBoolean("remember_account_and_device", true)
@@ -112,6 +116,31 @@ class AppPreferencesStore(context: Context) {
         return accounts.firstOrNull { it.uid == preferredUid } ?: accounts.firstOrNull()
     }
 
+    fun getOrCreateDeviceAccount(): SavedAccountSummary {
+        val preferred = getPreferredSavedAccount()
+        if (preferred != null) return preferred
+
+        val anySaved = getSavedAccounts().firstOrNull()
+        if (anySaved != null) {
+            lastSignedInUid = anySaved.uid
+            return anySaved
+        }
+
+        val deviceShortId = deviceId.filter(Char::isLetterOrDigit).take(8).ifBlank { "kchat" }
+        val generatedUid = "device_$deviceShortId"
+        val created = SavedAccountSummary(
+            uid = generatedUid,
+            username = "KCHAT User",
+            phoneNumber = "",
+            lastActiveMs = System.currentTimeMillis(),
+            rememberedDeviceName = getDeviceDisplayName()
+        )
+        upsertSavedAccount(created)
+        isSessionActive = true
+        hasSeenWelcome = true
+        return created
+    }
+
     fun upsertSavedAccount(account: SavedAccountSummary) {
         val enriched = account.copy(
             lastActiveMs = if (account.lastActiveMs > 0L) account.lastActiveMs else System.currentTimeMillis(),
@@ -134,7 +163,46 @@ class AppPreferencesStore(context: Context) {
 
     fun clearAllRememberedAccounts() {
         lastSignedInUid = ""
+        isSessionActive = false
         prefs.edit().putString("saved_accounts_json", "[]").apply()
+    }
+
+    fun getOfflineChatSecondsToday(): Int {
+        val todayStr = java.time.LocalDate.now().toString()
+        val lastDate = prefs.getString("offline_pass_date", "") ?: ""
+        if (lastDate != todayStr) {
+            prefs.edit().putString("offline_pass_date", todayStr).putInt("offline_pass_seconds", 0).apply()
+            return 0
+        }
+        return prefs.getInt("offline_pass_seconds", 0).coerceIn(0, 7200)
+    }
+
+    fun addOfflineChatSeconds(seconds: Int) {
+        val todayStr = java.time.LocalDate.now().toString()
+        val lastDate = prefs.getString("offline_pass_date", "") ?: ""
+        val current = if (lastDate == todayStr) prefs.getInt("offline_pass_seconds", 0) else 0
+        val next = (current + seconds).coerceAtMost(7200)
+        prefs.edit()
+            .putString("offline_pass_date", todayStr)
+            .putInt("offline_pass_seconds", next)
+            .apply()
+    }
+
+    fun hasOfflinePassTimeRemaining(): Boolean {
+        return getOfflineChatSecondsToday() < 7200
+    }
+
+    fun getAiGeneratedPhotoCount(userId: String): Int {
+        val key = "ai_photo_count_${userId.ifBlank { "default" }}"
+        return prefs.getInt(key, 0)
+    }
+
+    fun incrementAiGeneratedPhotoCount(userId: String): Int {
+        val key = "ai_photo_count_${userId.ifBlank { "default" }}"
+        val current = prefs.getInt(key, 0)
+        val updated = current + 1
+        prefs.edit().putInt(key, updated).apply()
+        return updated
     }
 }
 

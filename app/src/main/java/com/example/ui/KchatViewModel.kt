@@ -119,43 +119,52 @@ class KchatViewModel(
 
     val userAccount: StateFlow<UserAccount?> = repo.observeUserAccount(currentUserId)
         .guardFirestore(null)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, repo.initialUserAccount(currentUserId))
 
     val publicProfiles: StateFlow<List<PublicProfile>> = repo.observePublicProfiles()
         .guardFirestore(emptyList())
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, repo.initialPublicProfiles())
 
     val contacts: StateFlow<List<ContactEntry>> = repo.observeContacts(currentUserId)
         .guardFirestore(emptyList())
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, repo.initialContacts(currentUserId))
 
     val privateChats: StateFlow<List<PrivateChat>> = repo.observePrivateChats(currentUserId)
         .guardFirestore(emptyList())
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, repo.initialPrivateChats(currentUserId))
 
     val groups: StateFlow<List<ChatGroup>> = repo.observeGroups(currentUserId)
         .guardFirestore(emptyList())
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, repo.initialGroups(currentUserId))
 
     val calls: StateFlow<List<CallRecord>> = socialRepo.observeCalls(currentUserId)
         .guardFirestore(emptyList())
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, socialRepo.initialCalls(currentUserId))
 
     val stories: StateFlow<List<StoryItem>> = socialRepo.observeStories(currentUserId)
         .guardFirestore(emptyList())
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, socialRepo.initialStories(currentUserId))
 
     val channels: StateFlow<List<ChannelItem>> = socialRepo.observeChannels()
         .guardFirestore(emptyList())
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, socialRepo.initialChannels())
 
     val aiConversations: StateFlow<List<AiConversation>> = socialRepo.observeAiConversations(currentUserId)
         .guardFirestore(emptyList())
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, socialRepo.initialAiConversations(currentUserId))
 
     val aiMemories: StateFlow<List<AiMemory>> = socialRepo.observeAiMemories(currentUserId)
         .guardFirestore(emptyList())
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, socialRepo.initialAiMemories(currentUserId))
+
+    val allAiMessagesByConversation: StateFlow<Map<String, List<AiMessage>>> =
+        socialRepo.observeAllAiMessagesByConversation(currentUserId)
+            .guardFirestore(emptyMap())
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    val aiPhotoLimit: Int = 3
+    private val _aiGeneratedPhotoCount = MutableStateFlow<Int>(appPrefs.getAiGeneratedPhotoCount(currentUserId))
+    val aiGeneratedPhotoCount: StateFlow<Int> = _aiGeneratedPhotoCount.asStateFlow()
 
     private val _deviceContacts = MutableStateFlow<List<DeviceContactEntry>>(emptyList())
     val deviceContacts: StateFlow<List<DeviceContactEntry>> = _deviceContacts.asStateFlow()
@@ -187,7 +196,7 @@ class KchatViewModel(
         } else {
             flowOf(emptyList())
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val activeGroupMessages: StateFlow<List<GroupMessage>> = _activeTarget.flatMapLatest { target ->
         if (target is ChatTarget.Group) {
@@ -195,7 +204,7 @@ class KchatViewModel(
         } else {
             flowOf(emptyList())
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _activeAiConversationId = MutableStateFlow<String?>(null)
     val activeAiConversationId: StateFlow<String?> = _activeAiConversationId.asStateFlow()
@@ -206,7 +215,7 @@ class KchatViewModel(
         } else {
             flowOf(emptyList())
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _aiStreamingText = MutableStateFlow("")
     val aiStreamingText: StateFlow<String> = _aiStreamingText.asStateFlow()
@@ -227,7 +236,7 @@ class KchatViewModel(
         } else {
             flowOf(emptyList())
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _activeCall = MutableStateFlow<CallRecord?>(null)
     val activeCall: StateFlow<CallRecord?> = _activeCall.asStateFlow()
@@ -450,19 +459,20 @@ class KchatViewModel(
 
     fun ensureInitialized(user: KchatAuthUser) {
         appPrefs.hasSeenWelcome = true
-        if (appPrefs.rememberAccountAndDevice) {
-            appPrefs.upsertSavedAccount(
-                SavedAccountSummary(
-                    uid = user.uid,
-                    username = user.displayName ?: user.email?.substringBefore('@') ?: "KCHAT User",
-                    email = user.email ?: "",
-                    lastActiveMs = System.currentTimeMillis(),
-                    rememberedDeviceName = deviceDisplayName
-                )
+        appPrefs.isSessionActive = true
+        val cleanPhone = user.phoneNumber?.trim().orEmpty()
+        val resolvedName = user.displayName?.trim()?.takeIf { it.isNotBlank() }
+            ?: cleanPhone.takeIf { it.isNotBlank() }
+            ?: "KCHAT User"
+        appPrefs.upsertSavedAccount(
+            SavedAccountSummary(
+                uid = user.uid,
+                username = resolvedName,
+                phoneNumber = cleanPhone,
+                lastActiveMs = System.currentTimeMillis(),
+                rememberedDeviceName = deviceDisplayName
             )
-        } else {
-            appPrefs.lastSignedInUid = user.uid
-        }
+        )
         if (_initialized.value) return
         _initialized.value = true
         viewModelScope.launch {
@@ -476,14 +486,16 @@ class KchatViewModel(
         appPrefs.rememberAccountAndDevice = enabled
         _rememberAccountAndDevice.value = enabled
         if (enabled && currentUser != null) {
+            val cleanPhone = userAccount.value?.phoneNumber?.trim()?.takeIf { it.isNotBlank() }
+                ?: currentUser.phoneNumber?.trim().orEmpty()
             appPrefs.upsertSavedAccount(
                 SavedAccountSummary(
                     uid = currentUser.uid,
-                    username = userAccount.value?.username?.ifBlank { currentUser.displayName ?: "KCHAT User" }
-                        ?: currentUser.displayName
-                        ?: currentUser.email?.substringBefore('@')
+                    username = userAccount.value?.username?.ifBlank { currentUser.displayName ?: cleanPhone.ifBlank { "KCHAT User" } }
+                        ?: currentUser.displayName?.takeIf { it.isNotBlank() }
+                        ?: cleanPhone.takeIf { it.isNotBlank() }
                         ?: "KCHAT User",
-                    email = currentUser.email ?: "",
+                    phoneNumber = cleanPhone,
                     lastActiveMs = System.currentTimeMillis(),
                     rememberedDeviceName = deviceDisplayName
                 )
@@ -1008,7 +1020,24 @@ class KchatViewModel(
     fun updateProfile(username: String, about: String, phone: String, photoData: String?, clearPhoto: Boolean = false) {
         viewModelScope.launch {
             repo.updateProfile(currentUserId, username, about, phone, photoData, clearPhoto)
-                .onSuccess { _toastMessage.value = "Profile updated" }
+                .onSuccess {
+                    val cleanName = username.trim().take(40).ifBlank {
+                        userAccount.value?.username ?: "KCHAT User"
+                    }
+                    val cleanPhone = phone.trim().take(30).ifBlank {
+                        userAccount.value?.phoneNumber.orEmpty()
+                    }
+                    appPrefs.upsertSavedAccount(
+                        SavedAccountSummary(
+                            uid = currentUserId,
+                            username = cleanName,
+                            phoneNumber = cleanPhone,
+                            lastActiveMs = System.currentTimeMillis(),
+                            rememberedDeviceName = deviceDisplayName
+                        )
+                    )
+                    _toastMessage.value = "Profile updated"
+                }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not update profile" }
         }
     }
@@ -1112,8 +1141,8 @@ class KchatViewModel(
                 allowSharing = allowSharing,
                 taggedNames = taggedNames.ifEmpty { null },
                 expiryHours = me?.storyExpiryHours ?: 24L
-            ).onSuccess { _toastMessage.value = "Status published!" }
-                .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not post status" }
+            ).onSuccess { _toastMessage.value = "Story published!" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not post story" }
         }
     }
 
@@ -1133,7 +1162,7 @@ class KchatViewModel(
                 authorName = me?.username ?: "Me",
                 authorPhotoData = myProfile?.photoData,
                 storyType = "image",
-                text = caption.ifBlank { "Photo status" },
+                text = caption.ifBlank { "Media story" },
                 mediaData = mediaData,
                 caption = caption.ifBlank { null },
                 backgroundColor = 0xFF070B14L,
@@ -1146,8 +1175,8 @@ class KchatViewModel(
                 allowSharing = allowSharing,
                 taggedNames = taggedNames?.ifEmpty { null },
                 expiryHours = me?.storyExpiryHours ?: 24L
-            ).onSuccess { _toastMessage.value = "Photo status published!" }
-                .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not publish photo status" }
+            ).onSuccess { _toastMessage.value = "Story published!" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not publish story" }
         }
     }
 
@@ -1167,7 +1196,7 @@ class KchatViewModel(
                 authorName = me?.username ?: "Me",
                 authorPhotoData = myProfile?.photoData,
                 storyType = "voice",
-                text = caption.ifBlank { "Voice note status" },
+                text = caption.ifBlank { "Voice note story" },
                 mediaData = audioData,
                 caption = caption.ifBlank { null },
                 backgroundColor = 0xFF0B6CF5L,
@@ -1180,8 +1209,8 @@ class KchatViewModel(
                 allowSharing = allowSharing,
                 taggedNames = taggedNames?.ifEmpty { null },
                 expiryHours = me?.storyExpiryHours ?: 24L
-            ).onSuccess { _toastMessage.value = "Voice status published!" }
-                .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not publish voice status" }
+            ).onSuccess { _toastMessage.value = "Voice story published!" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Could not publish voice story" }
         }
     }
 
@@ -1302,13 +1331,129 @@ class KchatViewModel(
         }
     }
 
+    fun sendAiVoiceMessage(audioDataUri: String, durationSec: Int) {
+        if (audioDataUri.isBlank() || _aiBusy.value) return
+        _aiBusy.value = true
+        _aiStreamingText.value = ""
+        val sec = durationSec.coerceAtLeast(1)
+        val label = "Voice message (0:${sec.toString().padStart(2, '0')})"
+
+        viewModelScope.launch {
+            try {
+                var convoId = _activeAiConversationId.value
+                val isFirstTurn = convoId == null
+                if (convoId == null) {
+                    val created = socialRepo.createAiConversation(
+                        uid = currentUserId,
+                        title = label,
+                        chatScope = "assistant"
+                    )
+                    convoId = created.getOrThrow()
+                    _activeAiConversationId.value = convoId
+                }
+
+                val history = activeAiMessages.value.map { it.role to it.content }
+                val memories = aiMemories.value.map { it.memory }
+
+                val fullReply = aiService.streamAssistantReply(
+                    prompt = label,
+                    historyPairs = history,
+                    memories = memories,
+                    chatScopeLabel = null,
+                    voiceDurationSec = sec,
+                    onChunk = { partial -> _aiStreamingText.value = partial }
+                )
+
+                socialRepo.saveAiTurn(
+                    uid = currentUserId,
+                    conversationId = convoId,
+                    userText = label,
+                    modelText = fullReply,
+                    newTitleIfFirst = if (isFirstTurn) label else null,
+                    userMediaType = "voice",
+                    userMediaData = audioDataUri
+                ).getOrThrow()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _toastMessage.value = e.localizedMessage ?: "KCHAT AI could not respond right now"
+            } finally {
+                _aiBusy.value = false
+                _aiStreamingText.value = ""
+            }
+        }
+    }
+
+    fun sendAiImageMessage(imageDataUri: String, imageBitmap: Bitmap, promptText: String) {
+        if (_aiBusy.value) return
+        val cleanPrompt = promptText.trim()
+        val displayPrompt = cleanPrompt.ifBlank { "Please interpret this picture" }
+        _aiBusy.value = true
+        _aiStreamingText.value = ""
+
+        viewModelScope.launch {
+            try {
+                var convoId = _activeAiConversationId.value
+                val isFirstTurn = convoId == null
+                if (convoId == null) {
+                    val created = socialRepo.createAiConversation(
+                        uid = currentUserId,
+                        title = displayPrompt.take(45),
+                        chatScope = "assistant"
+                    )
+                    convoId = created.getOrThrow()
+                    _activeAiConversationId.value = convoId
+                }
+
+                val history = activeAiMessages.value.map { it.role to it.content }
+                val memories = aiMemories.value.map { it.memory }
+
+                val fullReply = aiService.streamAssistantReply(
+                    prompt = cleanPrompt,
+                    historyPairs = history,
+                    memories = memories,
+                    chatScopeLabel = null,
+                    imageBitmap = imageBitmap,
+                    onChunk = { partial -> _aiStreamingText.value = partial }
+                )
+
+                socialRepo.saveAiTurn(
+                    uid = currentUserId,
+                    conversationId = convoId,
+                    userText = displayPrompt,
+                    modelText = fullReply,
+                    newTitleIfFirst = if (isFirstTurn) "Photo · ${displayPrompt.take(36)}" else null,
+                    userMediaType = "image",
+                    userMediaData = imageDataUri
+                ).getOrThrow()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _toastMessage.value = e.localizedMessage ?: "KCHAT AI could not interpret this picture right now"
+            } finally {
+                _aiBusy.value = false
+                _aiStreamingText.value = ""
+            }
+        }
+    }
+
     fun generateAiImage(prompt: String) {
         val clean = prompt.trim()
         if (clean.isEmpty()) return
+        val currentCount = appPrefs.getAiGeneratedPhotoCount(currentUserId)
+        _aiGeneratedPhotoCount.value = currentCount
+        if (currentCount >= aiPhotoLimit) {
+            val limitMsg = "You have used all $aiPhotoLimit generated photos for your account."
+            _aiImageState.value = UiState.Error(limitMsg)
+            _toastMessage.value = limitMsg
+            return
+        }
         _aiImageState.value = UiState.Loading
         viewModelScope.launch {
             try {
                 val bmp = aiService.generateImage(clean)
+                val updatedCount = appPrefs.incrementAiGeneratedPhotoCount(currentUserId)
+                _aiGeneratedPhotoCount.value = updatedCount
                 _aiImageState.value = UiState.Success(bmp)
             } catch (e: CancellationException) {
                 throw e
