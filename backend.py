@@ -1834,7 +1834,7 @@ def ai_seed_knowledge_context(question, max_items=4):
     for _, prompt, answer in selected:
         lines.append("Question: " + prompt[:500])
         lines.append("Verified answer: " + answer[:1800])
-    return "\\n".join(lines)
+    return "\n".join(lines)
 
 
 def ai_system_message(approved_memories, live_sources=None, knowledge_context=None):
@@ -1871,7 +1871,7 @@ def ai_system_message(approved_memories, live_sources=None, knowledge_context=No
     return {
         "role": "system",
         "content": instructions + (
-            ("\\n\\n" + knowledge_context) if knowledge_context else ""
+            ("\n\n" + knowledge_context) if knowledge_context else ""
         ) + (
             " The runtime date is " + datetime.now(timezone.utc).strftime("%Y-%m-%d") + " UTC. "
             "For time-sensitive questions, rely only on the supplied live search results. "
