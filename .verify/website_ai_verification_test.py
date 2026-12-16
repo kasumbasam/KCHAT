@@ -65,5 +65,46 @@ class WebsiteAiVerificationTests(unittest.TestCase):
         self.assertIn("https://trusted.example/story", answer)
         self.assertIn("### Sources", answer)
 
+
+    def test_seed_knowledge_retrieves_relevant_examples(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory:
+            dataset = Path(directory) / "knowledge.jsonl"
+            rows = [
+                {"instruction": "What is Python used for?", "output": "Python is used for programming and automation."},
+                {"instruction": "What is a database?", "output": "A database stores organised information."},
+                {"instruction": "How do fractions work?", "output": "A fraction represents part of a whole."},
+            ]
+            dataset.write_text("\\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+            result = namespace["ai_seed_knowledge_context"]("Explain Python programming", dataset_path=str(dataset))
+            self.assertIn("What is Python used for?", result)
+            self.assertNotIn("What is a database?", result)
+
+    def test_seed_knowledge_returns_empty_for_unmatched_query(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory:
+            dataset = Path(directory) / "knowledge.jsonl"
+            dataset.write_text('{"instruction":"What is Python?","output":"A programming language."}', encoding="utf-8")
+            result = namespace["ai_seed_knowledge_context"]("zzzxxyy qqqvvv", dataset_path=str(dataset))
+            self.assertEqual(result, "")
+
+    def test_seed_knowledge_respects_result_limit(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory:
+            dataset = Path(directory) / "knowledge.jsonl"
+            rows = [
+                {"instruction": "Explain Python programming basics", "output": "Python programming language basics."},
+                {"instruction": "Explain Python programming functions", "output": "Python programming functions basics."},
+                {"instruction": "Explain Python programming loops", "output": "Python programming loops basics."},
+            ]
+            dataset.write_text("\\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+            result = namespace["ai_seed_knowledge_context"]("Python programming", max_items=1, dataset_path=str(dataset))
+            self.assertEqual(result.count("Question: "), 1)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
