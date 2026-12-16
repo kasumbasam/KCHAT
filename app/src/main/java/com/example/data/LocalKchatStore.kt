@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import com.example.auth.KchatAuthUser
+import com.example.util.KchatChatBackupBundle
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -445,6 +446,11 @@ object LocalKchatStore {
             }
         }
         users.value = users.value + (uid to next)
+        (updates["readReceipts"] as? Boolean)?.let { rr ->
+            profiles.value[uid]?.let { prof ->
+                profiles.value = profiles.value + (uid to prof.copy(readReceipts = rr, updatedAt = ts))
+            }
+        }
         persistAsync()
     }
 
@@ -668,6 +674,204 @@ object LocalKchatStore {
         privateMessages.value = privateMessages.value + (chatId to privateMessages.value[chatId].orEmpty().map {
             it.copy(hiddenBy = (it.hiddenBy + uid).distinct(), updatedAt = ts)
         })
+        persistAsync()
+    }
+
+    fun deleteMediaItems(messageIds: Set<String>, uid: String) {
+        val ts = nowTs()
+        privateMessages.value = privateMessages.value.mapValues { (_, list) ->
+            list.map { msg ->
+                if (msg.id in messageIds) {
+                    msg.copy(mediaData = null, mediaName = null, text = if (msg.text.isBlank()) "[Media deleted]" else msg.text, updatedAt = ts)
+                } else msg
+            }
+        }
+        groupMessages.value = groupMessages.value.mapValues { (_, list) ->
+            list.map { msg ->
+                if (msg.id in messageIds) {
+                    msg.copy(mediaData = null, mediaName = null, text = if (msg.text.isBlank()) "[Media deleted]" else msg.text, updatedAt = ts)
+                } else msg
+            }
+        }
+        persistAsync()
+    }
+
+    fun clearChatMediaCategories(
+        chatId: String,
+        isGroup: Boolean,
+        uid: String,
+        clearPhotos: Boolean,
+        clearVideos: Boolean,
+        clearAudio: Boolean,
+        clearDocs: Boolean,
+        clearText: Boolean
+    ) {
+        val ts = nowTs()
+        val typesToRemove = mutableSetOf<String>()
+        if (clearPhotos) typesToRemove.add("photo")
+        if (clearVideos) typesToRemove.add("video")
+        if (clearAudio) {
+            typesToRemove.add("voice")
+            typesToRemove.add("audio")
+        }
+        if (clearDocs) {
+            typesToRemove.add("document")
+            typesToRemove.add("doc")
+            typesToRemove.add("file")
+        }
+
+        if (isGroup) {
+            val list = groupMessages.value[chatId].orEmpty()
+            val filtered = list.mapNotNull { msg ->
+                val type = msg.messageType.lowercase()
+                val isText = type == "text" || (msg.mediaData == null && type !in typesToRemove)
+                if (isText && clearText) return@mapNotNull null
+                if (type in typesToRemove) {
+                    if (msg.text.isNotBlank() && !clearText) {
+                        msg.copy(mediaData = null, mediaName = null, updatedAt = ts)
+                    } else null
+                } else msg
+            }
+            groupMessages.value = groupMessages.value + (chatId to filtered)
+        } else {
+            val list = privateMessages.value[chatId].orEmpty()
+            val filtered = list.mapNotNull { msg ->
+                val type = msg.messageType.lowercase()
+                val isText = type == "text" || (msg.mediaData == null && type !in typesToRemove)
+                if (isText && clearText) return@mapNotNull null
+                if (type in typesToRemove) {
+                    if (msg.text.isNotBlank() && !clearText) {
+                        msg.copy(mediaData = null, mediaName = null, updatedAt = ts)
+                    } else null
+                } else msg
+            }
+            privateMessages.value = privateMessages.value + (chatId to filtered)
+        }
+        persistAsync()
+    }
+
+    fun snapshotAllPrivateMessages(uid: String): Map<String, List<PrivateMessage>> =
+        privateMessages.value.filterValues { list -> list.any { it.participantUids.contains(uid) && !it.hiddenBy.contains(uid) } }
+            .mapValues { (_, list) -> list.filter { it.participantUids.contains(uid) && !it.hiddenBy.contains(uid) } }
+
+    fun snapshotAllGroupMessages(uid: String): Map<String, List<GroupMessage>> =
+        groupMessages.value.filterValues { list -> list.any { it.memberUids.contains(uid) } }
+            .mapValues { (_, list) -> list.filter { it.memberUids.contains(uid) } }
+
+    fun archiveAllPrivateChats(ownerUid: String, targets: List<PublicProfile>) {
+        val ts = nowTs()
+        val existing = contactsByOwner.value[ownerUid].orEmpty().toMutableMap()
+        existing.keys.toList().forEach { uid ->
+            val cur = existing[uid] ?: return@forEach
+            existing[uid] = cur.copy(hidden = true, updatedAt = ts)
+        }
+        targets.forEach { p ->
+            if (p.userId != ownerUid && !existing.containsKey(p.userId)) {
+                existing[p.userId] = ContactEntry(
+                    id = p.userId,
+                    ownerId = ownerUid,
+                    contactUid = p.userId,
+                    contactUsername = p.username.take(40).ifBlank { "Contact" },
+                    contactAbout = p.about.take(500),
+                    contactPhotoData = p.photoData?.take(350_000),
+                    hidden = true,
+                    createdAt = ts,
+                    updatedAt = ts
+                )
+            }
+        }
+        contactsByOwner.value = contactsByOwner.value + (ownerUid to existing)
+        persistAsync()
+    }
+
+    fun clearAllPrivateChatsForMe(uid: String) {
+        val ts = nowTs()
+        val userChatIds = privateChats.value.values.filter { it.participantUids.contains(uid) }.map { it.id }.toSet()
+        privateMessages.value = privateMessages.value.mapValues { (chatId, list) ->
+            if (chatId in userChatIds) {
+                list.map { it.copy(hiddenBy = (it.hiddenBy + uid).distinct(), updatedAt = ts) }
+            } else list
+        }
+        privateChats.value = privateChats.value.mapValues { (chatId, chat) ->
+            if (chatId in userChatIds) chat.copy(lastMessageText = "", lastMessageType = "text", updatedAt = ts) else chat
+        }
+        persistAsync()
+    }
+
+    fun deleteAllChatsForUser(uid: String) {
+        val ts = nowTs()
+        val userChatIds = privateChats.value.values.filter { it.participantUids.contains(uid) }.map { it.id }.toSet()
+        privateMessages.value = privateMessages.value.mapValues { (chatId, list) ->
+            if (chatId in userChatIds) {
+                list.map { it.copy(hiddenBy = (it.hiddenBy + uid).distinct(), updatedAt = ts) }
+            } else list
+        }
+        privateChats.value = privateChats.value.filterKeys { it !in userChatIds }
+        // Keep blocked contacts for safety, remove ordinary non-blocked chat contacts so Chats list is empty
+        val existingContacts = contactsByOwner.value[uid].orEmpty()
+        contactsByOwner.value = contactsByOwner.value + (uid to existingContacts.filterValues { it.blocked })
+        persistAsync()
+    }
+
+    fun importBackupBundle(targetUid: String, bundle: KchatChatBackupBundle) {
+        val ts = nowTs()
+        val curContacts = contactsByOwner.value[targetUid].orEmpty().toMutableMap()
+        bundle.contacts.forEach { dto ->
+            val model = dto.toModel().copy(ownerId = targetUid, updatedAt = ts)
+            if (model.contactUid.isNotBlank() && model.contactUid != targetUid) {
+                curContacts[model.contactUid] = model
+            }
+        }
+        contactsByOwner.value = contactsByOwner.value + (targetUid to curContacts)
+
+        val nextChats = privateChats.value.toMutableMap()
+        val nextMsgs = privateMessages.value.toMutableMap()
+        val oldOwner = bundle.ownerUid
+        bundle.privateChats.forEach { chatDto ->
+            val rawChat = chatDto.toModel()
+            val mappedUids = if (oldOwner.isNotBlank() && oldOwner != targetUid) {
+                rawChat.participantUids.map { if (it == oldOwner) targetUid else it }.sorted()
+            } else rawChat.participantUids
+            if (!mappedUids.contains(targetUid)) return@forEach
+            val newChatId = if (mappedUids.size >= 2) {
+                KchatRepository.deterministicChatId(mappedUids[0], mappedUids[1])
+            } else rawChat.id
+            nextChats[newChatId] = rawChat.copy(id = newChatId, participantUids = mappedUids)
+
+            val rawMsgs = bundle.privateMessages[chatDto.id].orEmpty().map { mDto ->
+                val m = mDto.toModel()
+                val mappedSender = if (oldOwner.isNotBlank() && oldOwner != targetUid && m.senderId == oldOwner) targetUid else m.senderId
+                m.copy(participantUids = mappedUids, senderId = mappedSender)
+            }
+            val merged = (nextMsgs[newChatId].orEmpty() + rawMsgs)
+                .distinctBy { it.id }
+                .sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+            nextMsgs[newChatId] = merged
+        }
+        privateChats.value = nextChats
+        privateMessages.value = nextMsgs
+
+        val nextGroups = groups.value.toMutableMap()
+        val nextGroupMsgs = groupMessages.value.toMutableMap()
+        bundle.groups.forEach { grpDto ->
+            val grp = grpDto.toModel()
+            val mappedMembers = if (oldOwner.isNotBlank() && oldOwner != targetUid) {
+                (grp.memberUids.map { if (it == oldOwner) targetUid else it }).distinct()
+            } else grp.memberUids
+            val finalMembers = if (mappedMembers.contains(targetUid)) mappedMembers else (mappedMembers + targetUid)
+            nextGroups[grp.id] = grp.copy(memberUids = finalMembers)
+            val msgs = bundle.groupMessages[grpDto.id].orEmpty().map { gmDto ->
+                val gm = gmDto.toModel()
+                val mappedSender = if (oldOwner.isNotBlank() && oldOwner != targetUid && gm.senderId == oldOwner) targetUid else gm.senderId
+                gm.copy(memberUids = finalMembers, senderId = mappedSender)
+            }
+            val mergedGm = (nextGroupMsgs[grp.id].orEmpty() + msgs)
+                .distinctBy { it.id }
+                .sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+            nextGroupMsgs[grp.id] = mergedGm
+        }
+        groups.value = nextGroups
+        groupMessages.value = nextGroupMsgs
         persistAsync()
     }
 
@@ -943,7 +1147,8 @@ object LocalKchatStore {
             visibleToUids = finalVisible,
             allowSharing = allowSharing,
             likedBy = emptyList(),
-            viewedBy = listOf(authorUid),
+            viewedBy = emptyList(),
+            viewerTimestamps = emptyMap(),
             replyCount = 0L,
             taggedNames = taggedNames?.take(10),
             expiresAtMillis = expiresAt,
@@ -957,7 +1162,19 @@ object LocalKchatStore {
 
     fun markStoryViewed(storyId: String, uid: String) {
         stories.value[storyId]?.let { cur ->
-            stories.value = stories.value + (storyId to cur.copy(viewedBy = (cur.viewedBy + uid).distinct(), updatedAt = nowTs()))
+            if (cur.authorId == uid || cur.viewedBy.contains(uid)) return@let
+            val nextTimestamps = if (cur.viewerTimestamps.containsKey(uid)) {
+                cur.viewerTimestamps
+            } else {
+                cur.viewerTimestamps + (uid to System.currentTimeMillis())
+            }
+            stories.value = stories.value + (
+                storyId to cur.copy(
+                    viewedBy = (cur.viewedBy + uid).distinct(),
+                    viewerTimestamps = nextTimestamps,
+                    updatedAt = nowTs()
+                )
+            )
             persistAsync()
         }
     }

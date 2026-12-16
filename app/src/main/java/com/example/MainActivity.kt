@@ -96,6 +96,7 @@ import com.example.ui.PhotoStoryComposerDialog
 import com.example.ui.ProfileSettingsScreen
 import com.example.ui.QuickDialpadDialog
 import com.example.ui.SettingsSection
+import com.example.ui.StatusArchiveDialog
 import com.example.ui.StatusPrivacyDialog
 import com.example.ui.StoryViewerDialog
 import com.example.ui.TextStoryComposerDialog
@@ -362,6 +363,19 @@ private fun AuthenticatedKchatShell(
     val adaptiveMediaEnabled by viewModel.adaptiveMediaEnabled.collectAsStateWithLifecycle()
     val rememberAccountAndDevice by viewModel.rememberAccountAndDevice.collectAsStateWithLifecycle()
     val sqlStorageStats by viewModel.sqlStorageStats.collectAsStateWithLifecycle()
+    val statusArchiveEnabled by viewModel.statusArchiveEnabled.collectAsStateWithLifecycle()
+    val archivedStories by viewModel.archivedStories.collectAsStateWithLifecycle()
+    val themeModePreference by viewModel.themeModePreference.collectAsStateWithLifecycle()
+    val defaultChatTheme by viewModel.defaultChatTheme.collectAsStateWithLifecycle()
+    val defaultChatWallpaper by viewModel.defaultChatWallpaper.collectAsStateWithLifecycle()
+    val defaultCustomWallpaperData by viewModel.defaultCustomWallpaperData.collectAsStateWithLifecycle()
+    val mediaVisibilityEnabled by viewModel.mediaVisibilityEnabled.collectAsStateWithLifecycle()
+    val chatFontSize by viewModel.chatFontSize.collectAsStateWithLifecycle()
+    val voiceTranscriptsEnabled by viewModel.voiceTranscriptsEnabled.collectAsStateWithLifecycle()
+    val keepChatsArchived by viewModel.keepChatsArchived.collectAsStateWithLifecycle()
+    val backupConfig by viewModel.backupConfig.collectAsStateWithLifecycle()
+    val wifiTransferStatus by viewModel.wifiTransferStatus.collectAsStateWithLifecycle()
+    val voiceTranscripts by viewModel.voiceTranscripts.collectAsStateWithLifecycle()
 
     // Apply FLAG_SECURE dynamically when user enables Screen Security
     SideEffect {
@@ -389,7 +403,7 @@ private fun AuthenticatedKchatShell(
     var enterToSend by remember { mutableStateOf(appPrefs.enterToSend) }
     var savedAccounts by remember(firebaseUser.uid) { mutableStateOf(appPrefs.getSavedAccounts()) }
 
-    val themeMode = KchatThemeMode.fromKey(userAccount?.theme)
+    val themeMode = KchatThemeMode.fromKey(themeModePreference.ifBlank { userAccount?.theme })
     val fontOption = KchatFontOption.fromKey(userAccount?.font)
 
     KchatTheme(themeMode = themeMode, fontOption = fontOption) {
@@ -425,6 +439,7 @@ private fun AuthenticatedKchatShell(
         var showPhotoStoryComposer by remember { mutableStateOf(false) }
         var showMyStatusDialog by remember { mutableStateOf(false) }
         var showStoryPrivacyDialog by remember { mutableStateOf(false) }
+        var showStatusArchiveDialog by remember { mutableStateOf(false) }
         var showCreateChannelDialog by remember { mutableStateOf(false) }
         var showMyQrDialog by remember { mutableStateOf(false) }
         var showDialpadDialog by remember { mutableStateOf(false) }
@@ -624,7 +639,40 @@ private fun AuthenticatedKchatShell(
                             isFlushingOutbox = isFlushingOutbox,
                             adaptiveMediaEnabled = adaptiveMediaEnabled,
                             onRefreshAndFlush = { viewModel.refreshNetworkAndDrivers(silent = false) },
-                            onSetAdaptiveMediaEnabled = viewModel::setAdaptiveMediaEnabled
+                            onSetAdaptiveMediaEnabled = viewModel::setAdaptiveMediaEnabled,
+                            statusArchiveEnabled = statusArchiveEnabled,
+                            archivedStoriesCount = archivedStories.size,
+                            onSetStatusArchive = viewModel::setStatusArchiveEnabled,
+                            onOpenStatusArchive = { showStatusArchiveDialog = true },
+                            publicProfiles = publicProfiles,
+                            themeModePreference = themeModePreference,
+                            defaultChatTheme = defaultChatTheme,
+                            defaultChatWallpaper = defaultChatWallpaper,
+                            defaultCustomWallpaperData = defaultCustomWallpaperData,
+                            mediaVisibilityEnabled = mediaVisibilityEnabled,
+                            chatFontSize = chatFontSize,
+                            voiceTranscriptsEnabled = voiceTranscriptsEnabled,
+                            keepChatsArchived = keepChatsArchived,
+                            backupConfig = backupConfig,
+                            wifiTransferStatus = wifiTransferStatus,
+                            onSetThemeMode = viewModel::setThemeModePreference,
+                            onSetDefaultChatAppearance = viewModel::setDefaultChatAppearance,
+                            onSetMediaVisibility = viewModel::setMediaVisibilityEnabled,
+                            onSetChatFontSize = viewModel::setChatFontSize,
+                            onSetVoiceTranscripts = viewModel::setVoiceTranscriptsEnabled,
+                            onSetKeepChatsArchived = viewModel::setKeepChatsArchived,
+                            onUpdateBackupConfig = viewModel::updateBackupConfig,
+                            onCreateAndSaveBackup = viewModel::createAndSaveBackup,
+                            onRestoreBackupPayload = viewModel::restoreBackupPayload,
+                            onStartWifiTransferHosting = viewModel::startWifiTransferHosting,
+                            onStopWifiTransferHosting = viewModel::stopWifiTransferHosting,
+                            onReceiveWifiTransfer = viewModel::receiveWifiTransferFromSender,
+                            onResetWifiTransferState = viewModel::resetWifiTransferState,
+                            onExportIndividualChat = viewModel::exportIndividualChatTranscript,
+                            onArchiveAllChats = viewModel::archiveAllChats,
+                            onClearAllMessages = viewModel::clearAllMessages,
+                            onDeleteAllChats = viewModel::deleteAllChats,
+                            onShowToast = viewModel::showToast
                         )
                     }
 
@@ -689,14 +737,17 @@ private fun AuthenticatedKchatShell(
                                     },
                                     onOpenCreateChannel = { showCreateChannelDialog = true },
                                     onToggleFollowChannel = viewModel::toggleFollowChannel,
-                                    onPublishTextStory = { text, bg, font, align, bold, italic, aud, allowShare, tags ->
-                                        viewModel.createTextStory(text, bg, font, align, bold, italic, aud, allowShare, tags)
+                                    onPublishTextStory = { text, bg, font, align, bold, italic, aud, allowShare, tags, stickerMedia ->
+                                        viewModel.createTextStory(text, bg, font, align, bold, italic, aud, allowShare, tags, stickerMedia)
                                     },
                                     onPublishPhotoStory = { media, caption, aud, allowShare, tags ->
                                         viewModel.createPhotoStory(media, caption, aud, allowShare, tags)
                                     },
                                     onPublishVoiceStory = { audio, caption, aud, allowShare, tags ->
                                         viewModel.createVoiceStory(audio, caption, aud, allowShare, tags)
+                                    },
+                                    onGenerateStoryAiImage = { prompt, onSuccess, onError ->
+                                        viewModel.generateStoryAiImage(prompt, onSuccess, onError)
                                     },
                                     onAddAnotherAccount = {
                                         signOut(
@@ -723,6 +774,10 @@ private fun AuthenticatedKchatShell(
                                     },
                                     sqlStorageStats = sqlStorageStats,
                                     trustedDeviceLabel = viewModel.trustedDeviceLabel,
+                                    statusArchiveEnabled = statusArchiveEnabled,
+                                    archivedStoriesCount = archivedStories.size,
+                                    onOpenStatusArchive = { showStatusArchiveDialog = true },
+                                    onSetChatArchived = viewModel::setChatArchived,
                                     modifier = mod
                                 )
                             }
@@ -839,6 +894,16 @@ private fun AuthenticatedKchatShell(
                                         adaptiveMediaEnabled = adaptiveMediaEnabled,
                                         onStartGroupVoiceChat = viewModel::startGroupVoiceChat,
                                         onOpenUrl = openExternalOrInAppUrl,
+                                        defaultChatTheme = defaultChatTheme,
+                                        defaultChatWallpaper = defaultChatWallpaper,
+                                        defaultCustomWallpaperData = defaultCustomWallpaperData,
+                                        chatFontSize = chatFontSize,
+                                        voiceTranscriptsEnabled = voiceTranscriptsEnabled,
+                                        isArchived = contactEntry?.hidden == true,
+                                        voiceTranscripts = voiceTranscripts,
+                                        onRequestVoiceTranscript = viewModel::requestVoiceTranscript,
+                                        onSavePhotoMessage = viewModel::savePhotoMessage,
+                                        onToggleArchiveChat = viewModel::setChatArchived,
                                         modifier = mod.windowInsetsPadding(WindowInsets.safeDrawing)
                                     )
                                 }
@@ -1070,11 +1135,18 @@ private fun AuthenticatedKchatShell(
             val myStories = stories.filter { it.authorId == firebaseUser.uid }
             MyStatusDialog(
                 myStories = myStories,
+                publicProfiles = publicProfiles,
+                currentUserId = firebaseUser.uid,
+                myReadReceiptsEnabled = userAccount?.readReceipts ?: true,
+                storyExpiryHours = userAccount?.storyExpiryHours ?: 24L,
                 onDismiss = { showMyStatusDialog = false },
                 onViewStory = { story ->
                     showMyStatusDialog = false
                     viewModel.viewStory(story)
                     viewingStoryId = story.id
+                },
+                onForwardStory = { targetStory, peer ->
+                    viewModel.forwardStory(targetStory, peer)
                 },
                 onDeleteStory = viewModel::deleteStory
             )
@@ -1083,8 +1155,36 @@ private fun AuthenticatedKchatShell(
         if (showStoryPrivacyDialog) {
             StatusPrivacyDialog(
                 selectedAudience = storyAudience,
+                selectedExpiryHours = userAccount?.storyExpiryHours ?: 24L,
+                statusArchiveEnabled = statusArchiveEnabled,
+                archivedStoriesCount = archivedStories.size,
                 onSelect = { storyAudience = it },
+                onSelectExpiryHours = { hrs ->
+                    viewModel.updateUserPreferences(
+                        mapOf("storyExpiryHours" to hrs),
+                        "Story limit set to ${hrs}h"
+                    )
+                },
+                onToggleStatusArchive = viewModel::setStatusArchiveEnabled,
+                onOpenStatusArchive = { showStatusArchiveDialog = true },
                 onDismiss = { showStoryPrivacyDialog = false }
+            )
+        }
+
+        if (showStatusArchiveDialog) {
+            StatusArchiveDialog(
+                archivedStories = archivedStories,
+                statusArchiveEnabled = statusArchiveEnabled,
+                publicProfiles = publicProfiles,
+                currentUserId = firebaseUser.uid,
+                myReadReceiptsEnabled = userAccount?.readReceipts ?: true,
+                onToggleStatusArchive = viewModel::setStatusArchiveEnabled,
+                onViewStory = { archivedStory ->
+                    showStatusArchiveDialog = false
+                    viewingStoryId = archivedStory.id
+                },
+                onDeleteStory = viewModel::deleteStory,
+                onDismiss = { showStatusArchiveDialog = false }
             )
         }
 
@@ -1095,17 +1195,26 @@ private fun AuthenticatedKchatShell(
             )
         }
 
-        val viewerStory: StoryItem? = viewingStoryId?.let { id -> stories.firstOrNull { it.id == id } }
+        val viewerStory: StoryItem? = viewingStoryId?.let { id ->
+            stories.firstOrNull { it.id == id } ?: archivedStories.firstOrNull { it.id == id }
+        }
         if (viewerStory != null) {
+            val viewerStoryList = if (stories.any { it.id == viewerStory.id }) stories else archivedStories
             StoryViewerDialog(
                 story = viewerStory,
                 currentUserId = firebaseUser.uid,
                 replies = activeStoryReplies,
-                allStories = stories,
+                allStories = viewerStoryList,
                 publicProfiles = publicProfiles,
+                myReadReceiptsEnabled = userAccount?.readReceipts ?: true,
+                storyExpiryHours = userAccount?.storyExpiryHours ?: 24L,
+                statusArchiveEnabled = statusArchiveEnabled,
+                resolveFirstViewMillis = viewModel::resolveStoryFirstViewMillis,
                 onDismiss = { viewingStoryId = null },
-                onToggleLike = { viewModel.toggleStoryLike(viewerStory) },
-                onSendReply = { replyText -> viewModel.sendStoryReply(viewerStory, replyText) },
+                onMarkViewed = { targetStory -> viewModel.viewStory(targetStory) },
+                onToggleLike = { targetStory -> viewModel.toggleStoryLike(targetStory) },
+                onSendReply = { targetStory, replyText -> viewModel.sendStoryReply(targetStory, replyText) },
+                onForwardStory = { targetStory, peer -> viewModel.forwardStory(targetStory, peer) },
                 onDeleteStory = { storyId ->
                     viewModel.deleteStory(storyId)
                     viewingStoryId = null

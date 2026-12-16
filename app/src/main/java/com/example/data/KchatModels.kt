@@ -71,6 +71,7 @@ data class PublicProfile(
     val whoCanViewProfile: String = "everyone",
     val whoCanAddToGroups: String = "everyone",
     val whoCanInvite: String = "everyone",
+    val readReceipts: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -240,6 +241,7 @@ data class StoryItem(
     val allowSharing: Boolean = true,
     val likedBy: List<String> = emptyList(),
     val viewedBy: List<String> = emptyList(),
+    val viewerTimestamps: Map<String, Long> = emptyMap(),
     val replyCount: Long = 0L,
     val taggedNames: List<String>? = null,
     val expiresAtMillis: Long = 0L,

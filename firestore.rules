@@ -88,6 +88,7 @@ service cloud.firestore {
         (!('whoCanViewProfile' in data) || data.whoCanViewProfile in ['everyone', 'contacts', 'nobody']) &&
         (!('whoCanAddToGroups' in data) || data.whoCanAddToGroups in ['everyone', 'contacts', 'nobody']) &&
         (!('whoCanInvite' in data) || data.whoCanInvite in ['everyone', 'contacts', 'nobody']) &&
+        (!('readReceipts' in data) || data.readReceipts is bool) &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -231,6 +232,7 @@ service cloud.firestore {
         data.allowSharing is bool &&
         isBoundedStringList(data.likedBy, 100) &&
         isBoundedStringList(data.viewedBy, 100) &&
+        (!('viewerTimestamps' in data) || (data.viewerTimestamps is map && data.viewerTimestamps.size() <= 100)) &&
         data.replyCount is int && data.replyCount >= 0 &&
         data.expiresAtMillis is int &&
         (!('authorPhotoData' in data) || isValidString(data.authorPhotoData, 0, 350000)) &&
@@ -420,7 +422,7 @@ service cloud.firestore {
                          'userId', 'username', 'usernameLower', 'about', 'photoData',
                          'onlineStatus', 'lastSeenLabel',
                          'whoCanSendMessages', 'whoCanViewProfile', 'whoCanAddToGroups', 'whoCanInvite',
-                         'createdAt', 'updatedAt'
+                         'readReceipts', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidPublicProfile(incoming());
       allow update: if isOwner(userId) &&
@@ -432,7 +434,7 @@ service cloud.firestore {
                          'username', 'usernameLower', 'about', 'photoData',
                          'onlineStatus', 'lastSeenLabel',
                          'whoCanSendMessages', 'whoCanViewProfile', 'whoCanAddToGroups', 'whoCanInvite',
-                         'updatedAt'
+                         'readReceipts', 'updatedAt'
                        ]);
       allow delete: if isOwner(userId);
     }
@@ -642,7 +644,7 @@ service cloud.firestore {
                          'authorId', 'authorName', 'authorPhotoData', 'storyType', 'text',
                          'mediaData', 'caption', 'backgroundColor', 'fontStyle', 'textAlign',
                          'bold', 'italic', 'audience', 'visibleToUids', 'allowSharing',
-                         'likedBy', 'viewedBy', 'replyCount', 'taggedNames',
+                         'likedBy', 'viewedBy', 'viewerTimestamps', 'replyCount', 'taggedNames',
                          'expiresAtMillis', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidStoryItem(incoming());
@@ -656,10 +658,10 @@ service cloud.firestore {
                          (request.auth.uid == existing().authorId &&
                           incoming().diff(existing()).affectedKeys().hasOnly([
                             'text', 'caption', 'audience', 'visibleToUids', 'allowSharing',
-                            'likedBy', 'viewedBy', 'replyCount', 'updatedAt'
+                            'likedBy', 'viewedBy', 'viewerTimestamps', 'replyCount', 'updatedAt'
                           ])) ||
                          incoming().diff(existing()).affectedKeys().hasOnly([
-                           'likedBy', 'viewedBy', 'replyCount', 'updatedAt'
+                           'likedBy', 'viewedBy', 'viewerTimestamps', 'replyCount', 'updatedAt'
                          ])
                        );
       allow delete: if isSignedIn() && isValidId(storyId) && request.auth.uid == existing().authorId;

@@ -27,16 +27,24 @@ import com.example.data.StoryItem
 import com.example.data.StoryReply
 import com.example.data.UiState
 import com.example.data.UserAccount
+import com.example.ui.theme.ChatFontSize
 import com.example.util.AppPreferencesStore
+import com.example.util.ChatBackupCrypto
+import com.example.util.ChatBackupManager
 import com.example.util.DeviceContactsHelper
 import com.example.util.DeviceDriverSnapshot
 import com.example.util.KchatDriverCoordinator
 import com.example.util.KchatNetworkAdapter
 import com.example.util.KchatSoundEngine
+import com.example.util.LocalWifiChatTransferManager
+import com.example.util.MediaVisibilityHelper
 import com.example.util.NetworkAdapterState
+import com.example.util.OnDeviceVoiceTranscriber
 import com.example.util.PendingOutboxTracker
 import com.example.util.QueuedOutgoingMessage
 import com.example.util.SavedAccountSummary
+import com.example.util.WifiTransferServerHandle
+import com.example.util.WifiTransferStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -64,6 +72,15 @@ data class InlineAiNote(
     val question: String,
     val answer: String,
     val isPending: Boolean = false
+)
+
+data class ChatBackupConfig(
+    val provider: String = "Google Drive",
+    val frequency: String = "Manual only",
+    val includeVideos: Boolean = true,
+    val encrypted: Boolean = false,
+    val lastBackupMillis: Long = 0L,
+    val lastBackupSummary: String = "Not backed up yet"
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -183,6 +200,64 @@ class KchatViewModel(
 
     private val _rememberAccountAndDevice = MutableStateFlow(appPrefs.rememberAccountAndDevice)
     val rememberAccountAndDevice: StateFlow<Boolean> = _rememberAccountAndDevice.asStateFlow()
+
+    private val _statusArchiveEnabled = MutableStateFlow(appPrefs.statusArchiveEnabled)
+    val statusArchiveEnabled: StateFlow<Boolean> = _statusArchiveEnabled.asStateFlow()
+
+    private val _archivedStories = MutableStateFlow(
+        if (appPrefs.statusArchiveEnabled) {
+            appPrefs.getArchivedStories(currentUserId).map { it.toStoryItem() }
+        } else {
+            emptyList()
+        }
+    )
+    val archivedStories: StateFlow<List<StoryItem>> = _archivedStories.asStateFlow()
+
+    private val _themeModePreference = MutableStateFlow(appPrefs.themeModePref)
+    val themeModePreference: StateFlow<String> = _themeModePreference.asStateFlow()
+
+    private val _defaultChatTheme = MutableStateFlow(appPrefs.defaultChatTheme)
+    val defaultChatTheme: StateFlow<String> = _defaultChatTheme.asStateFlow()
+
+    private val _defaultChatWallpaper = MutableStateFlow(appPrefs.defaultChatWallpaper)
+    val defaultChatWallpaper: StateFlow<String> = _defaultChatWallpaper.asStateFlow()
+
+    private val _defaultCustomWallpaperData = MutableStateFlow(appPrefs.getDefaultCustomWallpaperData())
+    val defaultCustomWallpaperData: StateFlow<String?> = _defaultCustomWallpaperData.asStateFlow()
+
+    private val _mediaVisibilityEnabled = MutableStateFlow(appPrefs.mediaVisibilityEnabled)
+    val mediaVisibilityEnabled: StateFlow<Boolean> = _mediaVisibilityEnabled.asStateFlow()
+
+    private val _chatFontSize = MutableStateFlow(ChatFontSize.fromKey(appPrefs.chatFontSize))
+    val chatFontSize: StateFlow<ChatFontSize> = _chatFontSize.asStateFlow()
+
+    private val _voiceTranscriptsEnabled = MutableStateFlow(appPrefs.voiceTranscriptsEnabled)
+    val voiceTranscriptsEnabled: StateFlow<Boolean> = _voiceTranscriptsEnabled.asStateFlow()
+
+    private val _keepChatsArchived = MutableStateFlow(appPrefs.keepChatsArchived)
+    val keepChatsArchived: StateFlow<Boolean> = _keepChatsArchived.asStateFlow()
+
+    private val _backupConfig = MutableStateFlow(
+        ChatBackupConfig(
+            provider = appPrefs.backupProvider,
+            frequency = appPrefs.backupFrequency,
+            includeVideos = appPrefs.backupIncludeVideos,
+            encrypted = appPrefs.backupEncrypted,
+            lastBackupMillis = appPrefs.lastBackupTimestampMs,
+            lastBackupSummary = appPrefs.lastBackupSummary
+        )
+    )
+    val backupConfig: StateFlow<ChatBackupConfig> = _backupConfig.asStateFlow()
+
+    private val _wifiTransferStatus = MutableStateFlow<WifiTransferStatus>(WifiTransferStatus.Idle)
+    val wifiTransferStatus: StateFlow<WifiTransferStatus> = _wifiTransferStatus.asStateFlow()
+
+    private var wifiTransferServerHandle: WifiTransferServerHandle? = null
+
+    private val _voiceTranscripts = MutableStateFlow<Map<String, String>>(emptyMap())
+    val voiceTranscripts: StateFlow<Map<String, String>> = _voiceTranscripts.asStateFlow()
+
+    private val transcribingIds = mutableSetOf<String>()
 
     val trustedDeviceLabel: String = appPrefs.getTrustedDeviceLabel()
     val deviceDisplayName: String = appPrefs.getDeviceDisplayName()
@@ -425,6 +500,65 @@ class KchatViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            combine(stories, _statusArchiveEnabled) { activeStories, archiveOn ->
+                activeStories to archiveOn
+            }.collect { (activeStories, archiveOn) ->
+                val ownStories = activeStories.filter { it.authorId == currentUserId }
+                ownStories.forEach { st ->
+                    st.viewedBy
+                        .filter { it != currentUserId }
+                        .forEach { viewerUid ->
+                            val recorded = st.viewerTimestamps[viewerUid]
+                            if (recorded == null) {
+                                appPrefs.recordFirstViewTimeIfMissing(st.id, viewerUid, System.currentTimeMillis())
+                            }
+                        }
+                }
+                if (archiveOn) {
+                    if (ownStories.isNotEmpty()) {
+                        appPrefs.upsertArchivedStories(currentUserId, ownStories)
+                    }
+                    _archivedStories.value = appPrefs.getArchivedStories(currentUserId).map { it.toStoryItem() }
+                } else {
+                    _archivedStories.value = emptyList()
+                }
+            }
+        }
+        viewModelScope.launch {
+            combine(privateChats, contacts, _keepChatsArchived, publicProfiles) { chats, contactList, keepArchived, profiles ->
+                listOf(chats, contactList, keepArchived, profiles)
+            }.collect { tuple ->
+                val keepArchived = tuple[2] as Boolean
+                if (keepArchived) return@collect
+                @Suppress("UNCHECKED_CAST")
+                val chats = tuple[0] as List<PrivateChat>
+                @Suppress("UNCHECKED_CAST")
+                val contactList = tuple[1] as List<ContactEntry>
+                @Suppress("UNCHECKED_CAST")
+                val profiles = tuple[3] as List<PublicProfile>
+
+                val hiddenByPeer = contactList.filter { it.hidden }.associateBy { it.contactUid }
+                if (hiddenByPeer.isEmpty()) return@collect
+                chats.forEach { chat ->
+                    val peerUid = chat.participantUids.firstOrNull { it != currentUserId } ?: return@forEach
+                    val hiddenEntry = hiddenByPeer[peerUid] ?: return@forEach
+                    val msgTime = chat.updatedAt?.toDate()?.time ?: 0L
+                    val archivedAt = appPrefs.getChatArchivedAt(peerUid)
+                        .takeIf { it > 0L }
+                        ?: (hiddenEntry.updatedAt?.toDate()?.time ?: 0L)
+                    if (chat.lastMessageSenderId.isNotBlank() &&
+                        chat.lastMessageSenderId != currentUserId &&
+                        chat.lastMessageStatus != "read" &&
+                        msgTime > archivedAt
+                    ) {
+                        val prof = profiles.firstOrNull { it.userId == peerUid }
+                            ?: PublicProfile(userId = peerUid, username = hiddenEntry.contactUsername)
+                        repo.addOrUpdateContact(currentUserId, prof, hidden = false)
+                    }
+                }
+            }
+        }
     }
 
     private fun triggerAutoReplyPrivate(acc: UserAccount, peer: PublicProfile, incomingText: String) {
@@ -656,6 +790,7 @@ class KchatViewModel(
 
     override fun onCleared() {
         networkAdapter.unregister()
+        stopWifiTransferHosting()
         super.onCleared()
     }
 
@@ -1117,7 +1252,8 @@ class KchatViewModel(
         italic: Boolean,
         audience: String,
         allowSharing: Boolean,
-        taggedNames: List<String>
+        taggedNames: List<String>,
+        mediaData: String? = null
     ) {
         val me = userAccount.value
         val myProfile = publicProfiles.value.firstOrNull { it.userId == currentUserId }
@@ -1129,7 +1265,7 @@ class KchatViewModel(
                 authorPhotoData = myProfile?.photoData,
                 storyType = "text",
                 text = text,
-                mediaData = null,
+                mediaData = mediaData,
                 caption = null,
                 backgroundColor = bgColor,
                 fontStyle = fontStyle,
@@ -1225,11 +1361,32 @@ class KchatViewModel(
         }
     }
 
+    fun setStatusArchiveEnabled(enabled: Boolean) {
+        appPrefs.statusArchiveEnabled = enabled
+        _statusArchiveEnabled.value = enabled
+        if (enabled) {
+            val ownActive = stories.value.filter { it.authorId == currentUserId }
+            if (ownActive.isNotEmpty()) {
+                appPrefs.upsertArchivedStories(currentUserId, ownActive)
+            }
+            _archivedStories.value = appPrefs.getArchivedStories(currentUserId).map { it.toStoryItem() }
+            _toastMessage.value = "Status Archive enabled"
+        } else {
+            _archivedStories.value = emptyList()
+            _toastMessage.value = "Status Archive disabled"
+        }
+    }
+
+    fun resolveStoryFirstViewMillis(story: StoryItem, viewerUid: String): Long? =
+        story.viewerTimestamps[viewerUid] ?: appPrefs.getFirstViewTime(story.id, viewerUid)
+
     fun viewStory(story: StoryItem) {
         _activeStoryForReplies.value = story
-        if (!story.viewedBy.contains(currentUserId)) {
+        val myReadReceipts = userAccount.value?.readReceipts ?: true
+        if (StoryViewerPrivacyRules.shouldRecordStoryView(story, currentUserId, myReadReceipts)) {
+            appPrefs.recordFirstViewTimeIfMissing(story.id, currentUserId, System.currentTimeMillis())
             viewModelScope.launch {
-                socialRepo.markStoryViewed(story.id, currentUserId)
+                socialRepo.markStoryViewed(story, currentUserId)
             }
         }
     }
@@ -1251,10 +1408,44 @@ class KchatViewModel(
 
     fun deleteStory(storyId: String) {
         viewModelScope.launch {
+            appPrefs.removeArchivedStory(currentUserId, storyId)
+            if (_statusArchiveEnabled.value) {
+                _archivedStories.value = appPrefs.getArchivedStories(currentUserId).map { it.toStoryItem() }
+            }
             socialRepo.deleteStory(storyId)
-                .onSuccess { _toastMessage.value = "Status deleted" }
+                .onSuccess { _toastMessage.value = "Story deleted" }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Delete failed" }
         }
+    }
+
+    fun forwardStory(story: StoryItem, peerProfile: PublicProfile) {
+        val parsed = StoryAttachmentCodec.parse(story.text, story.caption)
+        val (primaryMedia, stickerMedia) = StoryMediaHelper.splitMediaAndSticker(story.mediaData)
+        val musicSuffix = parsed.music?.let { " ♪ ${it.track.title} - ${it.track.artist}" }.orEmpty()
+        val forwardedText = buildString {
+            append("Forwarded story")
+            if (story.authorName.isNotBlank()) append(" from ${story.authorName}")
+            if (parsed.cleanText.isNotBlank()) append(": ${parsed.cleanText}")
+            if (musicSuffix.isNotBlank()) append(musicSuffix)
+        }
+        val forwardImageData = if (story.storyType == "image" &&
+            parsed.mediaKind != "video" &&
+            !primaryMedia.isNullOrBlank() &&
+            primaryMedia.startsWith("data:image/")
+        ) {
+            primaryMedia
+        } else if (!stickerMedia.isNullOrBlank() && stickerMedia.startsWith("data:image/")) {
+            stickerMedia
+        } else {
+            null
+        }
+        sendPrivateMessage(
+            peerProfile = peerProfile,
+            text = forwardedText,
+            messageType = if (forwardImageData != null) "image" else "text",
+            mediaData = forwardImageData
+        )
+        _toastMessage.value = "Forwarded story to ${peerProfile.username}"
     }
 
     fun createChannel(name: String, description: String) {
@@ -1463,6 +1654,33 @@ class KchatViewModel(
         }
     }
 
+    fun generateStoryAiImage(
+        prompt: String,
+        onSuccess: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val clean = prompt.trim()
+        if (clean.isEmpty()) {
+            onError("Enter an image prompt first")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val bmp = aiService.generateImage(clean)
+                val encoded = MediaCodecHelper.compressBitmapToDataUri(bmp, maxDim = 1080, maxBytes = 400_000)
+                if (encoded != null) {
+                    onSuccess(encoded)
+                } else {
+                    onError("Could not process generated image")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onError(e.localizedMessage ?: "Could not generate AI image")
+            }
+        }
+    }
+
     fun deleteAiConversation(conversationId: String) {
         viewModelScope.launch {
             if (_activeAiConversationId.value == conversationId) {
@@ -1560,5 +1778,338 @@ class KchatViewModel(
         }
         val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
         return "data:image/jpeg;base64,$b64"
+    }
+
+    // --- Settings > Chats Controls ---
+    fun setThemeModePreference(modeKey: String) {
+        val cleanKey = when (modeKey) {
+            "light", "dark", "system" -> modeKey
+            else -> "dark"
+        }
+        appPrefs.themeModePref = cleanKey
+        _themeModePreference.value = cleanKey
+        // Keep Firestore users/{uid}.theme compatible with firestore.rules ('dark' or 'light')
+        val cloudTheme = if (cleanKey == "light") "light" else "dark"
+        updateUserPreferences(mapOf("theme" to cloudTheme), "Theme set to ${com.example.ui.theme.KchatThemeMode.fromKey(cleanKey).label}")
+    }
+
+    fun setDefaultChatAppearance(
+        themeKey: String,
+        wallpaperKey: String,
+        customWallpaperData: String? = null,
+        clearCustom: Boolean = false
+    ) {
+        val cleanTheme = themeKey.ifBlank { "default" }
+        appPrefs.defaultChatTheme = cleanTheme
+        appPrefs.defaultChatWallpaper = wallpaperKey
+        _defaultChatTheme.value = cleanTheme
+        _defaultChatWallpaper.value = wallpaperKey
+        if (clearCustom) {
+            appPrefs.saveDefaultCustomWallpaperData(null)
+            _defaultCustomWallpaperData.value = null
+        } else if (customWallpaperData != null) {
+            appPrefs.saveDefaultCustomWallpaperData(customWallpaperData)
+            _defaultCustomWallpaperData.value = customWallpaperData
+        }
+        _toastMessage.value = "Default chat appearance updated"
+    }
+
+    fun setMediaVisibilityEnabled(enabled: Boolean) {
+        appPrefs.mediaVisibilityEnabled = enabled
+        _mediaVisibilityEnabled.value = enabled
+        _toastMessage.value = if (enabled) "New media will appear in device gallery" else "New media hidden from gallery"
+    }
+
+    fun setChatFontSize(size: ChatFontSize) {
+        appPrefs.chatFontSize = size.key
+        _chatFontSize.value = size
+        _toastMessage.value = "Chat font size: ${size.label}"
+    }
+
+    fun setVoiceTranscriptsEnabled(enabled: Boolean) {
+        appPrefs.voiceTranscriptsEnabled = enabled
+        _voiceTranscriptsEnabled.value = enabled
+        _toastMessage.value = if (enabled) "Voice message transcripts enabled" else "Voice message transcripts off"
+    }
+
+    fun setKeepChatsArchived(enabled: Boolean) {
+        appPrefs.keepChatsArchived = enabled
+        _keepChatsArchived.value = enabled
+        _toastMessage.value = if (enabled) "Archived chats will stay archived" else "Chats with new messages will unarchive"
+    }
+
+    fun setChatArchived(peerProfile: PublicProfile, archived: Boolean) {
+        if (archived) {
+            appPrefs.setChatArchivedAt(peerProfile.userId, System.currentTimeMillis())
+        }
+        addOrUpdateContact(
+            profile = peerProfile,
+            hidden = archived,
+            toastOnSuccess = if (archived) "${peerProfile.username} archived" else "${peerProfile.username} unarchived"
+        )
+    }
+
+    fun savePhotoMessage(mediaData: String, fileName: String = "kchat_photo.jpg") {
+        viewModelScope.launch {
+            MediaVisibilityHelper.saveImageToDevice(
+                context = appContext,
+                dataUri = mediaData,
+                displayName = fileName,
+                mediaVisibilityEnabled = _mediaVisibilityEnabled.value
+            ).onSuccess { msg ->
+                _toastMessage.value = msg
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "Could not save photo"
+            }
+        }
+    }
+
+    fun requestVoiceTranscript(messageId: String, mediaData: String) {
+        if (!_voiceTranscriptsEnabled.value || messageId.isBlank() || mediaData.isBlank()) return
+        if (_voiceTranscripts.value.containsKey(messageId)) return
+        val cached = appPrefs.getVoiceTranscript(messageId)
+        if (!cached.isNullOrBlank()) {
+            _voiceTranscripts.value = _voiceTranscripts.value + (messageId to cached)
+            return
+        }
+        if (!transcribingIds.add(messageId)) return
+        viewModelScope.launch {
+            try {
+                val result = OnDeviceVoiceTranscriber.transcribeVoiceNote(appContext, mediaData)
+                appPrefs.saveVoiceTranscript(messageId, result)
+                _voiceTranscripts.value = _voiceTranscripts.value + (messageId to result)
+            } finally {
+                transcribingIds.remove(messageId)
+            }
+        }
+    }
+
+    fun updateBackupConfig(
+        provider: String? = null,
+        frequency: String? = null,
+        includeVideos: Boolean? = null,
+        encrypted: Boolean? = null
+    ) {
+        val cur = _backupConfig.value
+        val next = cur.copy(
+            provider = provider ?: cur.provider,
+            frequency = frequency ?: cur.frequency,
+            includeVideos = includeVideos ?: cur.includeVideos,
+            encrypted = encrypted ?: cur.encrypted
+        )
+        appPrefs.backupProvider = next.provider
+        appPrefs.backupFrequency = next.frequency
+        appPrefs.backupIncludeVideos = next.includeVideos
+        appPrefs.backupEncrypted = next.encrypted
+        _backupConfig.value = next
+    }
+
+    private suspend fun buildCurrentBackupBundle(includeVideos: Boolean) = run {
+        val privMsgs = mutableMapOf<String, List<PrivateMessage>>()
+        privateChats.value.forEach { chat ->
+            privMsgs[chat.id] = repo.fetchPrivateMessagesSnapshot(chat.id, currentUserId)
+        }
+        val grpMsgs = mutableMapOf<String, List<GroupMessage>>()
+        groups.value.forEach { grp ->
+            grpMsgs[grp.id] = repo.fetchGroupMessagesSnapshot(grp.id, currentUserId)
+        }
+        ChatBackupManager.buildBundle(
+            ownerUid = currentUserId,
+            ownerName = userAccount.value?.username ?: "KCHAT User",
+            contacts = contacts.value,
+            privateChats = privateChats.value,
+            privateMessagesByChat = privMsgs,
+            groups = groups.value,
+            groupMessagesByGroup = grpMsgs,
+            includeVideos = includeVideos,
+            keepChatsArchived = _keepChatsArchived.value,
+            defaultChatTheme = _defaultChatTheme.value,
+            defaultChatWallpaper = _defaultChatWallpaper.value,
+            chatFontSize = _chatFontSize.value.key
+        )
+    }
+
+    fun createAndSaveBackup(passphrase: String?, onExportReady: (fileName: String, payload: String) -> Unit) {
+        val cfg = _backupConfig.value
+        if (cfg.encrypted && passphrase.isNullOrBlank()) {
+            _toastMessage.value = "Enter an encryption passphrase for E2E backup"
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                val bundle = buildCurrentBackupBundle(cfg.includeVideos)
+                val payload = ChatBackupManager.encodeBackup(bundle, if (cfg.encrypted) passphrase else null)
+                val localFile = java.io.File(appContext.filesDir, "kchat_latest_backup.kchat")
+                localFile.writeText(payload)
+
+                val nowMs = System.currentTimeMillis()
+                val totalMsgs = bundle.privateMessages.values.sumOf { it.size } + bundle.groupMessages.values.sumOf { it.size }
+                val encLabel = if (cfg.encrypted) "E2E Encrypted" else "Standard"
+                val summary = "${cfg.provider} · $totalMsgs msgs · $encLabel"
+                appPrefs.lastBackupTimestampMs = nowMs
+                appPrefs.lastBackupSummary = summary
+                _backupConfig.value = cfg.copy(lastBackupMillis = nowMs, lastBackupSummary = summary)
+                repo.updateUserFields(currentUserId, mapOf("lastBackupText" to summary.take(110)))
+
+                val ext = if (cfg.encrypted) "kchat" else "json"
+                val fileName = "KCHAT_Backup_${android.text.format.DateFormat.format("yyyyMMdd_HHmm", nowMs)}.$ext"
+                fileName to payload
+            }.onSuccess { (fileName, payload) ->
+                _toastMessage.value = "Backup created (${cfg.provider})"
+                onExportReady(fileName, payload)
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "Backup creation failed"
+            }
+        }
+    }
+
+    fun restoreBackupPayload(
+        rawPayload: String,
+        passphrase: String?,
+        onNeedPassphrase: () -> Unit,
+        onCompleted: () -> Unit
+    ) {
+        if (ChatBackupCrypto.isEncrypted(rawPayload) && passphrase.isNullOrBlank()) {
+            onNeedPassphrase()
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                val bundle = ChatBackupManager.decodeBackup(rawPayload, passphrase)
+                val myName = userAccount.value?.username ?: "KCHAT User"
+                repo.importBackupBundle(currentUserId, myName, bundle).getOrThrow()
+                setKeepChatsArchived(bundle.keepChatsArchived)
+                setChatFontSize(ChatFontSize.fromKey(bundle.chatFontSize))
+                setDefaultChatAppearance(bundle.defaultChatTheme, bundle.defaultChatWallpaper)
+                bundle
+            }.onSuccess { bundle ->
+                val count = bundle.privateChats.size + bundle.groups.size
+                _toastMessage.value = "Restored $count chat(s) from backup"
+                onCompleted()
+            }.onFailure { err ->
+                _toastMessage.value = err.localizedMessage ?: "Could not restore backup"
+            }
+        }
+    }
+
+    fun startWifiTransferHosting() {
+        stopWifiTransferHosting()
+        viewModelScope.launch {
+            runCatching {
+                val bundle = buildCurrentBackupBundle(includeVideos = true)
+                val ip = LocalWifiChatTransferManager.discoverLocalWifiIpv4()
+                val pin = LocalWifiChatTransferManager.generateSixDigitPin()
+                val wifiOn = LocalWifiChatTransferManager.isWifiConnected(appContext)
+                wifiTransferServerHandle = LocalWifiChatTransferManager.startSendServer(
+                    hostIp = ip,
+                    pin = pin,
+                    wifiActive = wifiOn,
+                    bundle = bundle
+                ) { status ->
+                    _wifiTransferStatus.value = status
+                }
+            }.onFailure { err ->
+                _wifiTransferStatus.value = WifiTransferStatus.Error(err.localizedMessage ?: "Could not start Wi-Fi transfer")
+            }
+        }
+    }
+
+    fun stopWifiTransferHosting() {
+        wifiTransferServerHandle?.close()
+        wifiTransferServerHandle = null
+        if (_wifiTransferStatus.value is WifiTransferStatus.Hosting || _wifiTransferStatus.value is WifiTransferStatus.Error) {
+            _wifiTransferStatus.value = WifiTransferStatus.Idle
+        }
+    }
+
+    fun resetWifiTransferState() {
+        stopWifiTransferHosting()
+        _wifiTransferStatus.value = WifiTransferStatus.Idle
+    }
+
+    fun receiveWifiTransferFromSender(hostIp: String, portText: String, pin: String) {
+        val port = portText.trim().toIntOrNull()
+        if (port == null || port !in 1..65535) {
+            _wifiTransferStatus.value = WifiTransferStatus.Error("Enter a valid port number")
+            return
+        }
+        _wifiTransferStatus.value = WifiTransferStatus.Receiving(hostIp.trim(), port)
+        viewModelScope.launch {
+            LocalWifiChatTransferManager.receiveFromHost(hostIp.trim(), port, pin.trim())
+                .onSuccess { bundle ->
+                    val myName = userAccount.value?.username ?: "KCHAT User"
+                    repo.importBackupBundle(currentUserId, myName, bundle)
+                        .onSuccess {
+                            val total = bundle.privateChats.size + bundle.groups.size
+                            _wifiTransferStatus.value = WifiTransferStatus.Completed("Imported $total conversation(s) over local Wi-Fi")
+                            _toastMessage.value = "Transferred $total chat(s) over Wi-Fi!"
+                        }
+                        .onFailure { err ->
+                            _wifiTransferStatus.value = WifiTransferStatus.Error(err.localizedMessage ?: "Failed saving transferred chats")
+                        }
+                }
+                .onFailure { err ->
+                    _wifiTransferStatus.value = WifiTransferStatus.Error(err.localizedMessage ?: "Wi-Fi transfer failed")
+                }
+        }
+    }
+
+    fun exportIndividualChatTranscript(
+        isGroup: Boolean,
+        targetId: String,
+        title: String,
+        onReady: (fileName: String, transcriptText: String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val content = if (isGroup) {
+                val msgs = repo.fetchGroupMessagesSnapshot(targetId, currentUserId)
+                ChatBackupManager.formatGroupTranscript(title, msgs)
+            } else {
+                val msgs = repo.fetchPrivateMessagesSnapshot(targetId, currentUserId)
+                ChatBackupManager.formatSinglePrivateChatTranscript(title, msgs)
+            }
+            val safeTitle = title.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "Chat" }
+            val fileName = "KCHAT_${safeTitle}.txt"
+            onReady(fileName, content)
+        }
+    }
+
+    fun archiveAllChats() {
+        viewModelScope.launch {
+            val nowMs = System.currentTimeMillis()
+            val chatPeerUids = privateChats.value.flatMap { it.participantUids }.filter { it != currentUserId }
+            val allPeerUids = (chatPeerUids + contacts.value.map { it.contactUid }).distinct()
+            allPeerUids.forEach { appPrefs.setChatArchivedAt(it, nowMs) }
+            val ensureProfiles = allPeerUids.map { uid ->
+                publicProfiles.value.firstOrNull { it.userId == uid }
+                    ?: PublicProfile(
+                        userId = uid,
+                        username = contacts.value.firstOrNull { it.contactUid == uid }?.contactUsername ?: "Contact"
+                    )
+            }
+            repo.archiveAllPrivateChats(currentUserId, ensureProfiles)
+                .onSuccess { _toastMessage.value = "All chats archived" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to archive all chats" }
+        }
+    }
+
+    fun clearAllMessages() {
+        viewModelScope.launch {
+            val chatIds = privateChats.value.map { it.id }
+            repo.clearAllPrivateChats(currentUserId, chatIds)
+                .onSuccess { _toastMessage.value = "All chat messages cleared" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to clear all messages" }
+        }
+    }
+
+    fun deleteAllChats() {
+        viewModelScope.launch {
+            val chatIds = privateChats.value.map { it.id }
+            val nonBlockedUids = contacts.value.filter { !it.blocked }.map { it.contactUid }
+            _activeTarget.value = null
+            repo.deleteAllPrivateChats(currentUserId, chatIds, nonBlockedUids)
+                .onSuccess { _toastMessage.value = "All chats deleted" }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Failed to delete all chats" }
+        }
     }
 }

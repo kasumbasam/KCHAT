@@ -83,6 +83,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -92,6 +98,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.data.ChatGroup
 import com.example.data.ContactEntry
@@ -100,10 +107,12 @@ import com.example.data.PrivateChat
 import com.example.data.PrivateMessage
 import com.example.data.PublicProfile
 import com.example.data.UserAccount
+import com.example.ui.theme.ChatFontSize
 import com.example.ui.theme.KchatBubbleThemes
 import com.example.ui.theme.LocalKchatPalette
 import com.example.util.AppPreferencesStore
 import com.example.util.NetworkAdapterState
+import com.example.util.NotificationAudioAndVibeHelper
 import kotlinx.coroutines.delay
 
 private data class UnifiedMessage(
@@ -163,6 +172,16 @@ fun ChatDetailPane(
     adaptiveMediaEnabled: Boolean = true,
     onStartGroupVoiceChat: (ChatGroup) -> Unit = {},
     onOpenUrl: (String) -> Unit = {},
+    defaultChatTheme: String = "default",
+    defaultChatWallpaper: String = "",
+    defaultCustomWallpaperData: String? = null,
+    chatFontSize: ChatFontSize = ChatFontSize.MEDIUM,
+    voiceTranscriptsEnabled: Boolean = true,
+    isArchived: Boolean = false,
+    voiceTranscripts: Map<String, String> = emptyMap(),
+    onRequestVoiceTranscript: (String, String) -> Unit = { _, _ -> },
+    onSavePhotoMessage: (String, String) -> Unit = { _, _ -> },
+    onToggleArchiveChat: (PublicProfile, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     if (showBackButton) {
@@ -203,12 +222,15 @@ fun ChatDetailPane(
         peerProfile?.lastSeenLabel ?: "Offline"
     }
 
+    val rawChatTheme = if (isGroup) group?.theme else contactEntry?.theme
+    val effectiveThemeKey = rawChatTheme?.takeIf { it.isNotBlank() && it != "default" } ?: defaultChatTheme
     val bubbleTheme = KchatBubbleThemes.resolve(
-        key = if (isGroup) group?.theme else contactEntry?.theme,
+        key = effectiveThemeKey,
         isLightMode = palette.isLight
     )
-    val wallpaperKey = if (isGroup) group?.wallpaper.orEmpty() else contactEntry?.wallpaper.orEmpty()
-    val customWallpaperData = if (isGroup) null else contactEntry?.customWallpaperData
+    val rawWallpaper = if (isGroup) group?.wallpaper else contactEntry?.wallpaper
+    val wallpaperKey = rawWallpaper?.takeIf { it.isNotBlank() } ?: defaultChatWallpaper
+    val customWallpaperData = if (isGroup) null else (contactEntry?.customWallpaperData ?: defaultCustomWallpaperData)
 
     val unifiedList = remember(target, privateMessages, groupMessages) {
         if (isGroup) {
@@ -303,12 +325,22 @@ fun ChatDetailPane(
         } else {
             onSendPrivate(text, type, mediaData, mediaName, reply?.rawPrivate)
         }
+        if (appPrefs.conversationTonesEnabled) {
+            NotificationAudioAndVibeHelper.playConversationTone(outgoing = true)
+        }
+        if (!mediaData.isNullOrBlank()) {
+            appPrefs.addNetworkBytes("media_sent", (mediaData.length * 3L / 4L).coerceAtLeast(1024L))
+        } else {
+            appPrefs.addNetworkBytes("msgs_sent", (text.length.toLong() * 2L).coerceAtLeast(64L))
+        }
+        appPrefs.addNetworkCount("msgs_sent_count", 1L)
         replyingTo = null
         composerText = ""
     }
 
-    val targetMaxDim = if (adaptiveMediaEnabled) networkState.recommendedImageMaxDim else 720
-    val targetMaxBytes = if (adaptiveMediaEnabled) networkState.recommendedImageMaxBytes else 280_000
+    val isHd = appPrefs.mediaUploadQuality == "hd"
+    val targetMaxDim = if (isHd) 1920 else if (adaptiveMediaEnabled) networkState.recommendedImageMaxDim else 720
+    val targetMaxBytes = if (isHd) 900_000 else if (adaptiveMediaEnabled) networkState.recommendedImageMaxBytes else 280_000
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -461,6 +493,15 @@ fun ChatDetailPane(
                         onClick = { showMenu = false; onOpenThemeModal() }
                     )
                     if (!isGroup) {
+                        if (peerProfile != null) {
+                            DropdownMenuItem(
+                                text = { Text(if (isArchived) "Unarchive Chat" else "Archive Chat") },
+                                onClick = {
+                                    showMenu = false
+                                    onToggleArchiveChat(peerProfile, !isArchived)
+                                }
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("Clear Chat for Me", color = palette.danger) },
                             onClick = { showMenu = false; onClearChat() }
@@ -711,51 +752,90 @@ fun ChatDetailPane(
                                                 Spacer(modifier = Modifier.height(6.dp))
                                             }
                                             if (msg.text.isNotBlank()) {
-                                                Text(text = msg.text, color = txtColor, style = MaterialTheme.typography.bodyLarge)
+                                                Text(
+                                                    text = msg.text,
+                                                    color = txtColor,
+                                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                                        fontSize = chatFontSize.messageSp.sp,
+                                                        lineHeight = chatFontSize.lineHeightSp.sp
+                                                    )
+                                                )
                                             }
                                         }
 
                                         "voice" -> {
                                             val playing = playingVoiceId == msg.id
                                             val voicePreset = userAccount?.voiceChangerPreset ?: "normal"
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                                modifier = Modifier
-                                                    .widthIn(min = 195.dp, max = 250.dp)
-                                                    .clickable {
-                                                        if (playing) {
-                                                            voiceManager.stopPlayback()
-                                                            playingVoiceId = null
-                                                        } else if (!msg.mediaData.isNullOrBlank()) {
-                                                            playingVoiceId = msg.id
-                                                            voiceManager.playDataUri(msg.mediaData, voicePreset) {
+                                            if (!isMe && voiceTranscriptsEnabled && !msg.mediaData.isNullOrBlank()) {
+                                                LaunchedEffect(msg.id, msg.mediaData, voiceTranscriptsEnabled) {
+                                                    onRequestVoiceTranscript(msg.id, msg.mediaData)
+                                                }
+                                            }
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                    modifier = Modifier
+                                                        .widthIn(min = 195.dp, max = 250.dp)
+                                                        .clickable {
+                                                            if (playing) {
+                                                                voiceManager.stopPlayback()
                                                                 playingVoiceId = null
+                                                            } else if (!msg.mediaData.isNullOrBlank()) {
+                                                                playingVoiceId = msg.id
+                                                                voiceManager.playDataUri(msg.mediaData, voicePreset) {
+                                                                    playingVoiceId = null
+                                                                }
                                                             }
                                                         }
-                                                    }
-                                                    .padding(vertical = 4.dp)
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(34.dp)
-                                                        .clip(CircleShape)
-                                                        .background(if (isMe) Color.White.copy(alpha = 0.22f) else palette.panel2),
-                                                    contentAlignment = Alignment.Center
+                                                        .padding(vertical = 4.dp)
                                                 ) {
-                                                    Icon(
-                                                        imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                                        contentDescription = "Play voice message",
-                                                        tint = if (isMe) Color.White else palette.text,
-                                                        modifier = Modifier.size(20.dp)
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(34.dp)
+                                                            .clip(CircleShape)
+                                                            .background(if (isMe) Color.White.copy(alpha = 0.22f) else palette.panel2),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                                            contentDescription = "Play voice message",
+                                                            tint = if (isMe) Color.White else palette.text,
+                                                            modifier = Modifier.size(20.dp)
+                                                        )
+                                                    }
+                                                    VoiceWaveformBars(
+                                                        tint = txtColor.copy(alpha = 0.45f),
+                                                        activeTint = if (isMe) Color.White else palette.accent,
+                                                        isPlaying = playing,
+                                                        modifier = Modifier.weight(1f)
                                                     )
                                                 }
-                                                VoiceWaveformBars(
-                                                    tint = txtColor.copy(alpha = 0.45f),
-                                                    activeTint = if (isMe) Color.White else palette.accent,
-                                                    isPlaying = playing,
-                                                    modifier = Modifier.weight(1f)
-                                                )
+                                                if (!isMe && voiceTranscriptsEnabled && !msg.mediaData.isNullOrBlank()) {
+                                                    val transcriptText = voiceTranscripts[msg.id]
+                                                    Surface(
+                                                        color = Color.Black.copy(alpha = 0.20f),
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        modifier = Modifier.widthIn(min = 195.dp, max = 250.dp)
+                                                    ) {
+                                                        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
+                                                            Text(
+                                                                text = "Transcript",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = palette.accent,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                            Text(
+                                                                text = transcriptText ?: "Transcribing on device...",
+                                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                                    fontSize = (chatFontSize.messageSp - 1).sp,
+                                                                    lineHeight = (chatFontSize.lineHeightSp - 2).sp
+                                                                ),
+                                                                color = txtColor.copy(alpha = 0.92f)
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
 
@@ -768,7 +848,10 @@ fun ChatDetailPane(
                                                 Text(
                                                     text = msg.mediaName ?: msg.text,
                                                     color = txtColor,
-                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                        fontSize = chatFontSize.messageSp.sp,
+                                                        lineHeight = chatFontSize.lineHeightSp.sp
+                                                    ),
                                                     fontWeight = FontWeight.SemiBold
                                                 )
                                             }
@@ -778,7 +861,10 @@ fun ChatDetailPane(
                                             Text(
                                                 text = msg.text,
                                                 color = txtColor,
-                                                style = MaterialTheme.typography.bodyLarge
+                                                style = MaterialTheme.typography.bodyLarge.copy(
+                                                    fontSize = chatFontSize.messageSp.sp,
+                                                    lineHeight = chatFontSize.lineHeightSp.sp
+                                                )
                                             )
                                             val links = remember(msg.text) { extractUrls(msg.text) }
                                             links.forEach { linkUrl ->
@@ -1121,6 +1207,16 @@ fun ChatDetailPane(
                     ),
                     modifier = Modifier
                         .weight(1f)
+                        .onPreviewKeyEvent { event ->
+                            if (enterToSend && event.key == Key.Enter && event.type == KeyEventType.KeyDown && !event.isShiftPressed) {
+                                if (composerText.isNotBlank()) {
+                                    dispatchSend(composerText.trim())
+                                }
+                                true
+                            } else {
+                                false
+                            }
+                        }
                         .testTag("chat_message_input")
                 )
 
@@ -1210,6 +1306,16 @@ fun ChatDetailPane(
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text(if (targetMsg.starred) "Unstar" else "Star Message") }
+
+                    if (targetMsg.messageType == "image" && !targetMsg.mediaData.isNullOrBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                onSavePhotoMessage(targetMsg.mediaData, targetMsg.mediaName ?: "kchat_photo.jpg")
+                                actionTargetMsg = null
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Save Photo to Phone") }
+                    }
 
                     if (!isGroup) {
                         OutlinedButton(

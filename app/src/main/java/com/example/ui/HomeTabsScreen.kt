@@ -4,10 +4,12 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.automirrored.filled.CallReceived
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.PhoneMissed
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
@@ -59,6 +62,7 @@ import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -158,15 +162,20 @@ fun HomeTabsPane(
     onToggleFollowChannel: (ChannelItem) -> Unit,
     onAddAnotherAccount: () -> Unit,
     onSignOut: () -> Unit,
-    onPublishTextStory: ((text: String, bg: Long, font: String, align: String, bold: Boolean, italic: Boolean, aud: String, allowShare: Boolean, tags: List<String>) -> Unit)? = null,
+    onPublishTextStory: ((text: String, bg: Long, font: String, align: String, bold: Boolean, italic: Boolean, aud: String, allowShare: Boolean, tags: List<String>, mediaData: String?) -> Unit)? = null,
     onPublishPhotoStory: ((media: String, caption: String, aud: String, allowShare: Boolean, tags: List<String>) -> Unit)? = null,
     onPublishVoiceStory: ((audio: String, caption: String, aud: String, allowShare: Boolean, tags: List<String>) -> Unit)? = null,
+    onGenerateStoryAiImage: ((prompt: String, onSuccess: (String) -> Unit, onError: (String) -> Unit) -> Unit)? = null,
     pendingOutboxCount: Int = 0,
     networkState: NetworkAdapterState = NetworkAdapterState(),
     isFlushingOutbox: Boolean = false,
     onOpenSystemDrivers: () -> Unit = { onOpenSettingsSection(SettingsSection.SYSTEM_DRIVERS) },
     sqlStorageStats: SqlStorageStats = SqlStorageStats(),
     trustedDeviceLabel: String = "",
+    statusArchiveEnabled: Boolean = false,
+    archivedStoriesCount: Int = 0,
+    onOpenStatusArchive: () -> Unit = {},
+    onSetChatArchived: (PublicProfile, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -176,6 +185,7 @@ fun HomeTabsPane(
     var chatFilter by remember { mutableStateOf("All") }
     var missedOnlyCalls by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
+    var archiveActionTarget by remember { mutableStateOf<HomeChatListRow?>(null) }
 
     var hasContactsPerm by remember {
         mutableStateOf(
@@ -543,8 +553,9 @@ fun HomeTabsPane(
                             }
                         }
 
-                        // Filter Chips: All | Unread | Favorites | Groups | Hidden | Custom Folders
-                        val baseFilters = listOf("All", "Unread", "Favorites", "Groups", "Hidden")
+                        // Filter Chips: All | Unread | Favorites | Groups | Archived | Custom Folders
+                        val archivedCount = remember(contacts) { contacts.count { it.hidden } }
+                        val baseFilters = listOf("All", "Unread", "Favorites", "Groups", "Archived")
                         val customTags = userAccount?.customLists.orEmpty()
                         val allFilters = baseFilters + customTags
 
@@ -633,7 +644,7 @@ fun HomeTabsPane(
                                         (chat?.lastMessageText?.contains(searchQuery, ignoreCase = true) == true)
 
                                     val matchesFilter = when (chatFilter) {
-                                        "Hidden" -> contact?.hidden == true
+                                        "Archived" -> contact?.hidden == true
                                         "Favorites" -> contact?.favorite == true && !contact.hidden
                                         "Unread" -> isUnread && contact?.hidden != true
                                         "All" -> contact?.hidden != true
@@ -657,6 +668,7 @@ fun HomeTabsPane(
                                                 pinned = contact?.pinned == true,
                                                 favorite = contact?.favorite == true,
                                                 blocked = contact?.blocked == true,
+                                                archived = contact?.hidden == true,
                                                 unread = isUnread,
                                                 subtitle = chat?.lastMessageText
                                                     ?: if (canViewProfile) (contact?.contactAbout ?: "Tap to start chatting") else "Private profile",
@@ -710,6 +722,25 @@ fun HomeTabsPane(
                             )
                         }
 
+                        if (chatFilter == "All" && searchQuery.isBlank() && archivedCount > 0) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .clickable { chatFilter = "Archived" }
+                                    .background(palette.panel2.copy(alpha = 0.6f))
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                                    .testTag("archived_chats_banner"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(Icons.Default.Archive, contentDescription = "Archived chats", tint = palette.accent, modifier = Modifier.size(20.dp))
+                                Text("Archived", style = MaterialTheme.typography.titleSmall, color = palette.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Text("$archivedCount", style = MaterialTheme.typography.labelMedium, color = palette.accent, fontWeight = FontWeight.Bold)
+                            }
+                            HorizontalDivider(color = palette.border.copy(alpha = 0.45f))
+                        }
+
                         if (unifiedRows.isEmpty()) {
                             EmptyHomePlaceholder(
                                 title = if (chatFilter == "All") "No conversations yet" else "No chats in $chatFilter",
@@ -738,11 +769,39 @@ fun HomeTabsPane(
                                         onClick = {
                                             if (row.isGroup) onOpenGroupChat(row.targetId)
                                             else onOpenPrivateChat(row.targetId)
-                                        }
+                                        },
+                                        onLongClick = if (!row.isGroup) {
+                                            { archiveActionTarget = row }
+                                        } else null
                                     )
                                     HorizontalDivider(color = palette.border.copy(alpha = 0.45f))
                                 }
                             }
+                        }
+                        val archRow = archiveActionTarget
+                        if (archRow != null) {
+                            val prof = profileByUid[archRow.targetId] ?: PublicProfile(userId = archRow.targetId, username = archRow.displayName)
+                            AlertDialog(
+                                onDismissRequest = { archiveActionTarget = null },
+                                title = { Text(archRow.displayName) },
+                                text = {
+                                    Text(if (archRow.archived) "Move this conversation back to your main Chats list?" else "Move this conversation to the Archived folder?")
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            archiveActionTarget = null
+                                            onSetChatArchived(prof, !archRow.archived)
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White)
+                                    ) {
+                                        Text(if (archRow.archived) "Unarchive Chat" else "Archive Chat")
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { archiveActionTarget = null }) { Text("Cancel") }
+                                }
+                            )
                         }
                     }
                 }
@@ -966,7 +1025,11 @@ fun HomeTabsPane(
                         onToggleFollowChannel = onToggleFollowChannel,
                         onPublishTextStory = onPublishTextStory,
                         onPublishPhotoStory = onPublishPhotoStory,
-                        onPublishVoiceStory = onPublishVoiceStory
+                        onPublishVoiceStory = onPublishVoiceStory,
+                        onGenerateStoryAiImage = onGenerateStoryAiImage,
+                        statusArchiveEnabled = statusArchiveEnabled,
+                        archivedStoriesCount = archivedStoriesCount,
+                        onOpenStatusArchive = onOpenStatusArchive
                     )
                 }
 
@@ -1340,6 +1403,7 @@ private data class HomeChatListRow(
     val pinned: Boolean,
     val favorite: Boolean,
     val blocked: Boolean,
+    val archived: Boolean = false,
     val unread: Boolean,
     val subtitle: String,
     val lastSenderIsMe: Boolean,
@@ -1348,18 +1412,20 @@ private data class HomeChatListRow(
     val updatedAt: Timestamp?
 )
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HomeChatRowItem(
     row: HomeChatListRow,
     isSelected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
 ) {
     val palette = LocalKchatPalette.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(if (isSelected) palette.primaryBlue.copy(alpha = 0.14f) else Color.Transparent)
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)

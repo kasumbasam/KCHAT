@@ -191,7 +191,8 @@ class KchatSocialRepository(context: Context) {
             "visibleToUids" to finalVisible,
             "allowSharing" to allowSharing,
             "likedBy" to emptyList<String>(),
-            "viewedBy" to listOf(authorUid),
+            "viewedBy" to emptyList<String>(),
+            "viewerTimestamps" to emptyMap<String, Long>(),
             "replyCount" to 0L,
             "taggedNames" to taggedNames?.take(10),
             "expiresAtMillis" to expiresAt,
@@ -205,20 +206,23 @@ class KchatSocialRepository(context: Context) {
         if (e is Exception) handleError(e, "stories", OperationType.CREATE)
     }
 
-    suspend fun markStoryViewed(storyId: String, uid: String): Result<Unit> = runCatching {
+    suspend fun markStoryViewed(story: StoryItem, uid: String): Result<Unit> = runCatching {
+        if (story.authorId == uid || story.viewedBy.contains(uid)) return@runCatching
         if (!useFirebase) {
-            LocalKchatStore.markStoryViewed(storyId, uid)
+            LocalKchatStore.markStoryViewed(story.id, uid)
             return@runCatching
         }
-        db.collection("stories").document(storyId).update(
+        val firstViewMs = story.viewerTimestamps[uid] ?: System.currentTimeMillis()
+        db.collection("stories").document(story.id).update(
             mapOf(
                 "viewedBy" to FieldValue.arrayUnion(uid),
+                "viewerTimestamps.$uid" to firstViewMs,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
         ).await()
         Unit
     }.onFailure { e ->
-        if (e is Exception) handleError(e, "stories/$storyId", OperationType.UPDATE)
+        if (e is Exception) handleError(e, "stories/${story.id}", OperationType.UPDATE)
     }
 
     suspend fun toggleStoryLike(story: StoryItem, uid: String): Result<Unit> = runCatching {

@@ -68,6 +68,7 @@
         "whoCanViewProfile": { "type": "string" },
         "whoCanAddToGroups": { "type": "string" },
         "whoCanInvite": { "type": "string" },
+        "readReceipts": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -258,6 +259,7 @@
         "allowSharing": { "type": "boolean" },
         "likedBy": { "type": "array" },
         "viewedBy": { "type": "array" },
+        "viewerTimestamps": { "type": "object" },
         "replyCount": { "type": "integer" },
         "taggedNames": { "type": "array" },
         "expiresAtMillis": { "type": "integer" },

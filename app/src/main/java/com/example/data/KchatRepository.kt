@@ -6,6 +6,7 @@ import com.example.R
 import com.example.auth.KchatAuthUser
 import com.example.auth.isFirebaseConfigured
 import com.example.util.DeviceContactsHelper
+import com.example.util.KchatChatBackupBundle
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -151,6 +152,7 @@ class KchatRepository(context: Context) {
                 "whoCanViewProfile" to "everyone",
                 "whoCanAddToGroups" to "everyone",
                 "whoCanInvite" to "everyone",
+                "readReceipts" to true,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -433,7 +435,7 @@ class KchatRepository(context: Context) {
         payload["updatedAt"] = FieldValue.serverTimestamp()
         db.collection("users").document(uid).update(payload).await()
 
-        val publicKeys = setOf("whoCanSendMessages", "whoCanViewProfile", "whoCanAddToGroups", "whoCanInvite")
+        val publicKeys = setOf("whoCanSendMessages", "whoCanViewProfile", "whoCanAddToGroups", "whoCanInvite", "readReceipts")
         val publicPatch = updates.filterKeys { it in publicKeys }.toMutableMap()
         if (publicPatch.isNotEmpty()) {
             publicPatch["updatedAt"] = FieldValue.serverTimestamp()
@@ -802,6 +804,184 @@ class KchatRepository(context: Context) {
         Unit
     }.onFailure { e ->
         if (e is Exception) handleError(e, "chats/$chatId/messages", OperationType.UPDATE)
+    }
+
+    suspend fun fetchPrivateMessagesSnapshot(chatId: String, uid: String): List<PrivateMessage> {
+        if (!useFirebase) {
+            return LocalKchatStore.snapshotAllPrivateMessages(uid)[chatId].orEmpty()
+        }
+        return runCatching {
+            db.collection("chats").document(chatId).collection("messages")
+                .whereArrayContains("participantUids", uid)
+                .get()
+                .await()
+                .documents
+                .mapNotNull { it.toObject(PrivateMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .filter { !it.hiddenBy.contains(uid) }
+                .sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun fetchGroupMessagesSnapshot(groupId: String, uid: String): List<GroupMessage> {
+        if (!useFirebase) {
+            return LocalKchatStore.snapshotAllGroupMessages(uid)[groupId].orEmpty()
+        }
+        return runCatching {
+            db.collection("groups").document(groupId).collection("messages")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+                .documents
+                .mapNotNull { it.toObject(GroupMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun archiveAllPrivateChats(uid: String, allProfilesToEnsure: List<PublicProfile>): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.archiveAllPrivateChats(uid, allProfilesToEnsure)
+            return@runCatching
+        }
+        val contactsCol = db.collection("users").document(uid).collection("contacts")
+        val existingSnap = contactsCol.get().await()
+        val existingIds = existingSnap.documents.map { it.id }.toSet()
+        existingSnap.documents.forEach { doc ->
+            doc.reference.update(mapOf("hidden" to true, "updatedAt" to FieldValue.serverTimestamp())).await()
+        }
+        allProfilesToEnsure.forEach { prof ->
+            if (prof.userId != uid && !existingIds.contains(prof.userId)) {
+                addOrUpdateContact(ownerUid = uid, targetProfile = prof, hidden = true)
+            }
+        }
+        Unit
+    }.onFailure { e ->
+        if (e is Exception) handleError(e, "users/$uid/contacts", OperationType.WRITE)
+    }
+
+    suspend fun clearAllPrivateChats(uid: String, chatIds: List<String>): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.clearAllPrivateChatsForMe(uid)
+            return@runCatching
+        }
+        chatIds.forEach { chatId ->
+            clearPrivateChatForMe(chatId, uid)
+            runCatching {
+                db.collection("chats").document(chatId).update(
+                    mapOf(
+                        "lastMessageText" to "",
+                        "lastMessageType" to "text",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        }
+        Unit
+    }.onFailure { e ->
+        if (e is Exception) handleError(e, "chats", OperationType.UPDATE)
+    }
+
+    suspend fun deleteAllPrivateChats(uid: String, chatIds: List<String>, nonBlockedContactUids: List<String>): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.deleteAllChatsForUser(uid)
+            return@runCatching
+        }
+        chatIds.forEach { chatId ->
+            clearPrivateChatForMe(chatId, uid)
+            runCatching {
+                db.collection("chats").document(chatId).delete().await()
+            }
+        }
+        nonBlockedContactUids.forEach { peerUid ->
+            runCatching {
+                db.collection("users").document(uid).collection("contacts").document(peerUid).delete().await()
+            }
+        }
+        Unit
+    }.onFailure { e ->
+        if (e is Exception) handleError(e, "chats", OperationType.DELETE)
+    }
+
+    suspend fun importBackupBundle(uid: String, myName: String, bundle: KchatChatBackupBundle): Result<Unit> = runCatching {
+        if (!useFirebase) {
+            LocalKchatStore.importBackupBundle(uid, bundle)
+            return@runCatching
+        }
+        bundle.contacts.forEach { cDto ->
+            if (cDto.contactUid.isNotBlank() && cDto.contactUid != uid) {
+                val prof = PublicProfile(
+                    id = cDto.contactUid,
+                    userId = cDto.contactUid,
+                    username = cDto.contactUsername.ifBlank { "Contact" },
+                    usernameLower = cDto.contactUsername.lowercase(),
+                    about = cDto.contactAbout,
+                    photoData = cDto.contactPhotoData
+                )
+                addOrUpdateContact(
+                    ownerUid = uid,
+                    targetProfile = prof,
+                    pinned = cDto.pinned,
+                    hidden = cDto.hidden,
+                    muted = cDto.muted,
+                    favorite = cDto.favorite,
+                    blocked = cDto.blocked,
+                    listTag = cDto.listTag,
+                    theme = cDto.theme,
+                    wallpaper = cDto.wallpaper,
+                    customWallpaperData = cDto.customWallpaperData,
+                    disappearingSeconds = cDto.disappearingSeconds
+                )
+            }
+        }
+        val oldOwner = bundle.ownerUid
+        bundle.privateChats.forEach { chatDto ->
+            val mappedUids = if (oldOwner.isNotBlank() && oldOwner != uid) {
+                chatDto.participantUids.map { if (it == oldOwner) uid else it }.sorted()
+            } else chatDto.participantUids
+            if (!mappedUids.contains(uid) || mappedUids.size < 2) return@forEach
+            val newChatId = deterministicChatId(mappedUids[0], mappedUids[1])
+            val chatRef = db.collection("chats").document(newChatId)
+            val snap = runCatching { chatRef.get().await() }.getOrNull()
+            if (snap == null || !snap.exists()) {
+                val payload = mapOf(
+                    "participantUids" to mappedUids,
+                    "participantNames" to chatDto.participantNames.ifEmpty { listOf(myName, "Contact") },
+                    "lastMessageText" to chatDto.lastMessageText.take(500),
+                    "lastMessageType" to (chatDto.lastMessageType ?: "text"),
+                    "lastMessageSenderId" to (if (chatDto.lastMessageSenderId == oldOwner) uid else chatDto.lastMessageSenderId).ifBlank { uid },
+                    "lastMessageSenderName" to chatDto.lastMessageSenderName.ifBlank { myName },
+                    "lastMessageStatus" to chatDto.lastMessageStatus.ifBlank { "sent" },
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                runCatching { chatRef.set(payload).await() }
+            }
+            bundle.privateMessages[chatDto.id].orEmpty().forEach { mDto ->
+                val sender = if (oldOwner.isNotBlank() && oldOwner != uid && mDto.senderId == oldOwner) uid else mDto.senderId
+                if (sender == uid) {
+                    val mPayload = mapOf<String, Any?>(
+                        "participantUids" to mappedUids,
+                        "senderId" to uid,
+                        "senderName" to mDto.senderName.ifBlank { myName },
+                        "text" to mDto.text.take(10_000),
+                        "messageType" to mDto.messageType,
+                        "mediaData" to mDto.mediaData?.take(450_000),
+                        "mediaName" to mDto.mediaName?.take(150),
+                        "status" to mDto.status.ifBlank { "sent" },
+                        "pinned" to mDto.pinned,
+                        "starred" to mDto.starred,
+                        "edited" to mDto.edited,
+                        "revoked" to mDto.revoked,
+                        "hiddenBy" to emptyList<String>(),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ).filterValues { it != null }
+                    runCatching { chatRef.collection("messages").document(mDto.id).set(mPayload).await() }
+                }
+            }
+        }
+        Unit
+    }.onFailure { e ->
+        if (e is Exception) handleError(e, "backup_import", OperationType.WRITE)
     }
 
     suspend fun createGroup(

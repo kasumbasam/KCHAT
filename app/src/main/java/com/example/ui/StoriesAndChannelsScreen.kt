@@ -20,6 +20,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,6 +43,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -70,6 +73,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Share
@@ -125,6 +129,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -133,6 +138,8 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -162,9 +169,13 @@ fun StoriesAndChannelsTab(
     onOpenStoryViewer: (StoryItem) -> Unit,
     onOpenCreateChannel: () -> Unit,
     onToggleFollowChannel: (ChannelItem) -> Unit,
-    onPublishTextStory: ((text: String, bg: Long, font: String, align: String, bold: Boolean, italic: Boolean, aud: String, allowShare: Boolean, tags: List<String>) -> Unit)? = null,
+    onPublishTextStory: ((text: String, bg: Long, font: String, align: String, bold: Boolean, italic: Boolean, aud: String, allowShare: Boolean, tags: List<String>, mediaData: String?) -> Unit)? = null,
     onPublishPhotoStory: ((media: String, caption: String, aud: String, allowShare: Boolean, tags: List<String>) -> Unit)? = null,
-    onPublishVoiceStory: ((audio: String, caption: String, aud: String, allowShare: Boolean, tags: List<String>) -> Unit)? = null
+    onPublishVoiceStory: ((audio: String, caption: String, aud: String, allowShare: Boolean, tags: List<String>) -> Unit)? = null,
+    onGenerateStoryAiImage: ((prompt: String, onSuccess: (String) -> Unit, onError: (String) -> Unit) -> Unit)? = null,
+    statusArchiveEnabled: Boolean = false,
+    archivedStoriesCount: Int = 0,
+    onOpenStatusArchive: () -> Unit = {}
 ) {
     val palette = LocalKchatPalette.current
     val context = LocalContext.current
@@ -177,6 +188,7 @@ fun StoriesAndChannelsTab(
     var editorPhotoData by remember { mutableStateOf<String?>(null) }
     var editorMediaKind by remember { mutableStateOf("photo") } // "photo", "video", "gif"
     var editorVideoDurationSec by remember { mutableIntStateOf(35) }
+    var initialOpenMusicOnEditor by remember { mutableStateOf(false) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -271,6 +283,7 @@ fun StoriesAndChannelsTab(
                         editorMediaKind = "photo"
                         editorPhotoData = null
                         editorVideoDurationSec = 35
+                        initialOpenMusicOnEditor = false
                         editorMode = "text"
                     },
                     modifier = Modifier.testTag("text_story_button")
@@ -293,6 +306,15 @@ fun StoriesAndChannelsTab(
                             text = { Text("Story privacy") },
                             leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
                             onClick = { showStoryMenu = false; onOpenStoryPrivacy() }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (statusArchiveEnabled) "Status archive ($archivedStoriesCount)" else "Status archive (Off)"
+                                )
+                            },
+                            leadingIcon = { Icon(Icons.Default.Visibility, contentDescription = null) },
+                            onClick = { showStoryMenu = false; onOpenStatusArchive() }
                         )
                     }
                 }
@@ -320,18 +342,40 @@ fun StoriesAndChannelsTab(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                     )
 
+                    MyStatusCircularPreviewRow(
+                        myProfile = myProfile,
+                        myStories = myStories,
+                        onRowClick = {
+                            val first = myStories.firstOrNull()
+                            if (first != null) {
+                                onOpenStoryViewer(first)
+                            } else {
+                                showCameraAndGalleryPicker = true
+                            }
+                        },
+                        onMoreClick = onOpenMyStatus
+                    )
+
                     LazyRow(
                         modifier = Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        // Card 1: My Status with + Badge (Far Left)
+                        // Card 1: My Stories with + Badge (Far Left)
+                        // Opens Add story picker if no stories yet; otherwise opens auto-sliding viewer
                         item {
                             MyStatusPreviewCard(
                                 myProfile = myProfile,
                                 myStories = myStories,
-                                onOpenMyStatus = onOpenMyStatus,
-                                onOpenCreationMenu = { showCreationMenu = true }
+                                onOpenMyStatus = {
+                                    val first = myStories.firstOrNull()
+                                    if (first != null) {
+                                        onOpenStoryViewer(first)
+                                    } else {
+                                        showCameraAndGalleryPicker = true
+                                    }
+                                },
+                                onOpenCreationMenu = { showCameraAndGalleryPicker = true }
                             )
                         }
 
@@ -533,6 +577,7 @@ fun StoriesAndChannelsTab(
                     editorMediaKind = "photo"
                     editorPhotoData = null
                     editorVideoDurationSec = 35
+                    initialOpenMusicOnEditor = false
                     editorMode = "text"
                 },
                 containerColor = Color(0xFFD9FDD3),
@@ -558,11 +603,37 @@ fun StoriesAndChannelsTab(
     if (showCameraAndGalleryPicker) {
         LiveCameraAndGalleryPickerDialog(
             onDismiss = { showCameraAndGalleryPicker = false },
+            onOpenTextMode = {
+                showCameraAndGalleryPicker = false
+                editorMediaKind = "photo"
+                editorPhotoData = null
+                editorVideoDurationSec = 35
+                initialOpenMusicOnEditor = false
+                editorMode = "text"
+            },
+            onOpenMusicMode = {
+                showCameraAndGalleryPicker = false
+                editorMediaKind = "photo"
+                editorPhotoData = null
+                editorVideoDurationSec = 35
+                initialOpenMusicOnEditor = true
+                editorMode = "text"
+            },
+            onOpenVoiceMode = {
+                showCameraAndGalleryPicker = false
+                editorMediaKind = "photo"
+                editorPhotoData = null
+                editorVideoDurationSec = 35
+                initialOpenMusicOnEditor = false
+                editorMode = "voice"
+            },
+            onGenerateAiImage = onGenerateStoryAiImage,
             onMediaReady = { kind, data, durSec ->
                 showCameraAndGalleryPicker = false
                 editorMediaKind = kind
                 editorPhotoData = data
                 editorVideoDurationSec = durSec
+                initialOpenMusicOnEditor = false
                 editorMode = "photo"
             }
         )
@@ -584,12 +655,14 @@ fun StoriesAndChannelsTab(
                 showCreationMenu = false
                 editorMediaKind = "photo"
                 editorPhotoData = null
+                initialOpenMusicOnEditor = false
                 editorMode = "text"
             },
             onSelectVoice = {
                 showCreationMenu = false
                 editorMediaKind = "photo"
                 editorPhotoData = null
+                initialOpenMusicOnEditor = false
                 editorMode = "voice"
             }
         )
@@ -603,10 +676,13 @@ fun StoriesAndChannelsTab(
             initialMediaData = editorPhotoData,
             initialMediaKind = editorMediaKind,
             initialVideoDurationSec = editorVideoDurationSec,
+            initialOpenMusicPicker = initialOpenMusicOnEditor,
+            onGenerateAiImage = onGenerateStoryAiImage,
             onDismiss = {
                 editorMode = null
                 editorPhotoData = null
                 editorMediaKind = "photo"
+                initialOpenMusicOnEditor = false
             },
             onPublishStatus = { mode, media, text, bg, font, align, bold, italic, aud, share, tags ->
                 when (mode) {
@@ -624,13 +700,13 @@ fun StoriesAndChannelsTab(
                             if (onPublishVoiceStory != null) {
                                 onPublishVoiceStory(media, text, aud, share, tags)
                             } else if (onPublishTextStory != null) {
-                                onPublishTextStory("Voice story: $text", bg, font, align, bold, italic, aud, share, tags)
+                                onPublishTextStory("Voice story: $text", bg, font, align, bold, italic, aud, share, tags, media)
                             }
                         }
                     }
                     else -> {
                         if (onPublishTextStory != null) {
-                            onPublishTextStory(text, bg, font, align, bold, italic, aud, share, tags)
+                            onPublishTextStory(text, bg, font, align, bold, italic, aud, share, tags, media)
                         } else {
                             onOpenTextStoryComposer()
                         }
@@ -639,6 +715,7 @@ fun StoriesAndChannelsTab(
                 editorMode = null
                 editorPhotoData = null
                 editorMediaKind = "photo"
+                initialOpenMusicOnEditor = false
             }
         )
     }
@@ -671,7 +748,10 @@ private fun MyStatusPreviewCard(
             val latestMeta = remember(latestStory.id, latestStory.text, latestStory.caption) {
                 StoryAttachmentCodec.parse(latestStory.text, latestStory.caption)
             }
-            if (latestStory.storyType == "image" && !latestStory.mediaData.isNullOrBlank()) {
+            val latestPrimaryMedia = remember(latestStory.id, latestStory.mediaData) {
+                StoryMediaHelper.splitMediaAndSticker(latestStory.mediaData).first
+            }
+            if (latestStory.storyType == "image" && !latestPrimaryMedia.isNullOrBlank()) {
                 if (latestMeta.mediaKind == "video") {
                     Box(
                         modifier = Modifier
@@ -682,7 +762,7 @@ private fun MyStatusPreviewCard(
                         Icon(Icons.Default.Videocam, contentDescription = "Video story", tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(34.dp))
                     }
                 } else {
-                    val bmp = remember(latestStory.mediaData) { decodeDataUriBitmap(latestStory.mediaData) }
+                    val bmp = remember(latestPrimaryMedia) { decodeDataUriBitmap(latestPrimaryMedia) }
                     if (bmp != null) {
                         Image(
                             bitmap = bmp.asImageBitmap(),
@@ -692,7 +772,7 @@ private fun MyStatusPreviewCard(
                         )
                     } else if (latestMeta.mediaKind == "gif") {
                         StoryGifView(
-                            mediaData = latestStory.mediaData,
+                            mediaData = latestPrimaryMedia,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -799,19 +879,250 @@ private fun MyStatusPreviewCard(
                     }
                 }
                 Text(
-                    text = "My stories",
+                    text = "My status",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = Color.White
                 )
             }
             Text(
-                text = if (hasStatus) "${myStories.size} updates" else "Tap to add",
+                text = if (hasStatus && latestStory != null) formatRelativeStoryTime(latestStory.createdAt) else "Tap to add",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White.copy(alpha = 0.75f)
             )
         }
     }
+}
+
+@Composable
+private fun MyStatusCircularPreviewRow(
+    myProfile: PublicProfile?,
+    myStories: List<StoryItem>,
+    onRowClick: () -> Unit,
+    onMoreClick: () -> Unit
+) {
+    val palette = LocalKchatPalette.current
+    val latestStory = myStories.lastOrNull()
+    val hasStatus = myStories.isNotEmpty()
+    val ringColor = if (hasStatus) Color(0xFF25D366) else palette.border
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onRowClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(contentAlignment = Alignment.BottomEnd) {
+            Box(
+                modifier = Modifier
+                    .size(58.dp)
+                    .border(
+                        width = if (hasStatus) 3.dp else 1.5.dp,
+                        color = ringColor,
+                        shape = CircleShape
+                    )
+                    .padding(3.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (hasStatus && latestStory != null) {
+                    StoryThumbnailBadge(
+                        story = latestStory,
+                        size = 50.dp,
+                        fallbackName = myProfile?.username ?: "Me",
+                        fallbackPhotoData = myProfile?.photoData
+                    )
+                } else {
+                    KchatAvatar(
+                        name = myProfile?.username ?: "Me",
+                        photoData = myProfile?.photoData,
+                        size = 50.dp
+                    )
+                }
+            }
+            if (!hasStatus) {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF25D366))
+                        .border(1.5.dp, palette.panel, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+                }
+            }
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "My status",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = palette.text
+            )
+            Text(
+                text = if (hasStatus && latestStory != null) {
+                    formatRelativeStoryTime(latestStory.createdAt)
+                } else {
+                    "Tap to add story update"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (hasStatus) Color(0xFF25D366) else palette.muted
+            )
+        }
+
+        IconButton(
+            onClick = onMoreClick,
+            modifier = Modifier.testTag("my_status_more_button")
+        ) {
+            Icon(
+                imageVector = Icons.Default.MoreVert,
+                contentDescription = "Manage active stories",
+                tint = palette.text
+            )
+        }
+    }
+}
+
+@Composable
+private fun StoryThumbnailBadge(
+    story: StoryItem,
+    size: Dp = 48.dp,
+    fallbackName: String = "KCHAT",
+    fallbackPhotoData: String? = null
+) {
+    val meta = remember(story.id, story.text, story.caption) {
+        StoryAttachmentCodec.parse(story.text, story.caption)
+    }
+    val (primaryMedia, stickerMedia) = remember(story.id, story.mediaData) {
+        StoryMediaHelper.splitMediaAndSticker(story.mediaData)
+    }
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(Color(story.backgroundColor)),
+        contentAlignment = Alignment.Center
+    ) {
+        when {
+            story.storyType == "image" && !primaryMedia.isNullOrBlank() -> {
+                when (meta.mediaKind) {
+                    "video" -> {
+                        Icon(Icons.Default.Videocam, contentDescription = "Video story", tint = Color.White, modifier = Modifier.size(size * 0.48f))
+                    }
+                    "gif" -> {
+                        StoryGifView(
+                            mediaData = primaryMedia,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    else -> {
+                        val bmp = remember(primaryMedia) { decodeDataUriBitmap(primaryMedia) }
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Story thumbnail",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            KchatAvatar(name = fallbackName, photoData = fallbackPhotoData, size = size)
+                        }
+                    }
+                }
+            }
+            story.storyType == "voice" -> {
+                Icon(Icons.Default.Mic, contentDescription = "Voice story", tint = Color.White, modifier = Modifier.size(size * 0.48f))
+            }
+            !stickerMedia.isNullOrBlank() -> {
+                val bmp = remember(stickerMedia) { decodeDataUriBitmap(stickerMedia) }
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "Story sticker thumbnail",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Text(
+                        text = meta.cleanText.ifBlank { "♪" }.take(6),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1
+                    )
+                }
+            }
+            else -> {
+                val label = meta.cleanText.ifBlank { meta.music?.track?.title ?: "♪" }
+                Text(
+                    text = label.take(6),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ForwardStoryPickerDialog(
+    story: StoryItem,
+    publicProfiles: List<PublicProfile>,
+    currentUserId: String,
+    onDismiss: () -> Unit,
+    onSelectPeer: (PublicProfile) -> Unit
+) {
+    val palette = LocalKchatPalette.current
+    val peers = remember(publicProfiles, currentUserId) {
+        publicProfiles.filter { it.userId != currentUserId }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.panel,
+        title = { Text("Forward story to...", color = palette.text, fontWeight = FontWeight.Bold) },
+        text = {
+            if (peers.isEmpty()) {
+                Text("No contacts available to forward to yet.", color = palette.muted)
+            } else {
+                LazyColumn(
+                    modifier = Modifier.height(260.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(peers, key = { it.userId }) { peer ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.panel2)
+                                .clickable { onSelectPeer(peer) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            KchatAvatar(name = peer.username, photoData = peer.photoData, size = 40.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(peer.username, color = palette.text, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                if (peer.about.isNotBlank()) {
+                                    Text(peer.about, color = palette.muted, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = palette.accent, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 // Vertical Rectangular Preview Card for Contacts' Statuses
@@ -835,7 +1146,10 @@ private fun ContactStatusPreviewCard(
         val storyMeta = remember(story.id, story.text, story.caption) {
             StoryAttachmentCodec.parse(story.text, story.caption)
         }
-        if (story.storyType == "image" && !story.mediaData.isNullOrBlank()) {
+        val primaryStoryMedia = remember(story.id, story.mediaData) {
+            StoryMediaHelper.splitMediaAndSticker(story.mediaData).first
+        }
+        if (story.storyType == "image" && !primaryStoryMedia.isNullOrBlank()) {
             if (storyMeta.mediaKind == "video") {
                 Box(
                     modifier = Modifier
@@ -846,7 +1160,7 @@ private fun ContactStatusPreviewCard(
                     Icon(Icons.Default.Videocam, contentDescription = "Video story", tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(34.dp))
                 }
             } else {
-                val bmp = remember(story.mediaData) { decodeDataUriBitmap(story.mediaData) }
+                val bmp = remember(primaryStoryMedia) { decodeDataUriBitmap(primaryStoryMedia) }
                 if (bmp != null) {
                     Image(
                         bitmap = bmp.asImageBitmap(),
@@ -856,7 +1170,7 @@ private fun ContactStatusPreviewCard(
                     )
                 } else if (storyMeta.mediaKind == "gif") {
                     StoryGifView(
-                        mediaData = story.mediaData,
+                        mediaData = primaryStoryMedia,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -1047,6 +1361,8 @@ fun FullScreenStatusEditorDialog(
     initialMediaData: String?,
     initialMediaKind: String = "photo", // "photo", "video", "gif"
     initialVideoDurationSec: Int = 35,
+    initialOpenMusicPicker: Boolean = false,
+    onGenerateAiImage: ((prompt: String, onSuccess: (String) -> Unit, onError: (String) -> Unit) -> Unit)? = null,
     onDismiss: () -> Unit,
     onPublishStatus: (
         mode: String,
@@ -1088,14 +1404,17 @@ fun FullScreenStatusEditorDialog(
     val drawStrokes = remember { mutableStateListOf<DrawStroke>() }
     var currentStrokePoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
 
-    // Music & interactive overlays
+    // Music, zoomable emoji overlays, photo sticker overlay, and mentions
     var attachedMusic by remember { mutableStateOf<StoryMusicAttachment?>(null) }
-    val appliedStickers = remember { mutableStateListOf<String>() }
+    val emojiStickers = remember { mutableStateListOf<StoryEmojiSticker>() }
+    var selectedEmojiId by remember { mutableStateOf<String?>(null) }
+    var attachedPhotoStickerData by remember { mutableStateOf<String?>(null) }
+    var photoStickerTransform by remember { mutableStateOf(StoryPhotoStickerTransform()) }
     val taggedNames = remember { mutableStateListOf<String>() }
 
     // Toolbar drawers
     var showStickerTray by remember { mutableStateOf(false) }
-    var showMusicPicker by remember { mutableStateOf(false) }
+    var showMusicPicker by remember { mutableStateOf(initialOpenMusicPicker) }
     var showMentionDialog by remember { mutableStateOf(false) }
     var showAudienceDialog by remember { mutableStateOf(false) }
     var selectedAudience by remember { mutableStateOf("all_contacts") } // "all_contacts", "except", "only_with"
@@ -1112,6 +1431,19 @@ fun FullScreenStatusEditorDialog(
             Toast.makeText(context, "Mic ready — hold the microphone button to record up to 30s", Toast.LENGTH_SHORT).show()
         } else {
             Toast.makeText(context, "Microphone permission needed for voice notes", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val photoStickerPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            val encoded = MediaCodecHelper.compressImageUriToDataUri(context, uri, maxBytes = 25_000, maxDim = 300)
+            if (encoded != null) {
+                attachedPhotoStickerData = encoded
+                photoStickerTransform = StoryPhotoStickerTransform()
+                showStickerTray = false
+            } else {
+                Toast.makeText(context, "Could not attach image sticker", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -1145,6 +1477,23 @@ fun FullScreenStatusEditorDialog(
     if (showCameraGalleryInside) {
         LiveCameraAndGalleryPickerDialog(
             onDismiss = { showCameraGalleryInside = false },
+            onOpenTextMode = {
+                showCameraGalleryInside = false
+                currentMode = "text"
+            },
+            onOpenMusicMode = {
+                showCameraGalleryInside = false
+                if (musicForbiddenReason == null) {
+                    showMusicPicker = true
+                } else {
+                    Toast.makeText(context, musicForbiddenReason, Toast.LENGTH_SHORT).show()
+                }
+            },
+            onOpenVoiceMode = {
+                showCameraGalleryInside = false
+                currentMode = "voice"
+            },
+            onGenerateAiImage = onGenerateAiImage,
             onMediaReady = { kind, data, dur ->
                 showCameraGalleryInside = false
                 mediaKind = kind
@@ -1180,7 +1529,10 @@ fun FullScreenStatusEditorDialog(
         recordedVoiceData != null -> true
         currentMode == "photo" -> !mediaData.isNullOrBlank()
         currentMode == "voice" -> recordedVoiceData != null
-        else -> captionText.isNotBlank() || attachedMusic != null
+        else -> captionText.isNotBlank() ||
+            attachedMusic != null ||
+            emojiStickers.isNotEmpty() ||
+            !attachedPhotoStickerData.isNullOrBlank()
     }
 
     Dialog(
@@ -1432,7 +1784,47 @@ fun FullScreenStatusEditorDialog(
                     )
                 }
 
-                // Overlays: Tagged Contacts & Stamped Stickers
+                // Zoomable & Draggable Photo Sticker Overlay (Works on Word, Photo, Video, GIF, Audio)
+                val stickerPic = attachedPhotoStickerData
+                if (!stickerPic.isNullOrBlank()) {
+                    ZoomablePhotoStickerOverlay(
+                        stickerDataUri = stickerPic,
+                        transform = photoStickerTransform,
+                        editable = true,
+                        onUpdateTransform = { nx, ny, nScale ->
+                            photoStickerTransform = StoryPhotoStickerTransform(nx, ny, nScale)
+                        },
+                        onRemove = { attachedPhotoStickerData = null },
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+
+                // Zoomable & Draggable Emoji Overlays
+                emojiStickers.forEach { emojiItem ->
+                    ZoomableEmojiStickerOverlay(
+                        sticker = emojiItem,
+                        editable = true,
+                        selected = selectedEmojiId == emojiItem.id,
+                        onSelect = { selectedEmojiId = emojiItem.id },
+                        onUpdateTransform = { nx, ny, nScale ->
+                            val idx = emojiStickers.indexOfFirst { it.id == emojiItem.id }
+                            if (idx >= 0) {
+                                emojiStickers[idx] = emojiStickers[idx].copy(
+                                    offsetX = nx,
+                                    offsetY = ny,
+                                    scale = nScale
+                                )
+                            }
+                        },
+                        onRemove = {
+                            emojiStickers.removeAll { it.id == emojiItem.id }
+                            if (selectedEmojiId == emojiItem.id) selectedEmojiId = null
+                        },
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+
+                // Overlays: Tagged Contacts
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -1467,21 +1859,10 @@ fun FullScreenStatusEditorDialog(
                             }
                         }
                     }
-
-                    if (appliedStickers.isNotEmpty()) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.horizontalScroll(rememberScrollState())
-                        ) {
-                            appliedStickers.forEach { sticker ->
-                                Text(sticker, style = MaterialTheme.typography.headlineLarge)
-                            }
-                        }
-                    }
                 }
             }
 
-            // Top Toolbar: Close, Crop, Stickers, Font (T), Draw, Palette, Music (♪), Camera/Gallery, Share
+            // Top Toolbar: Close, Crop, Stickers, Photo Sticker, Font (T), Draw, Palette, Music (♪), Camera/Gallery, Share
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1505,7 +1886,25 @@ fun FullScreenStatusEditorDialog(
                         }
                     }
                     IconButton(onClick = { showStickerTray = !showStickerTray }) {
-                        Icon(Icons.Default.EmojiEmotions, contentDescription = "Stickers", tint = Color.White)
+                        Icon(
+                            Icons.Default.EmojiEmotions,
+                            contentDescription = "Zoomable Emoji & Stickers",
+                            tint = if (showStickerTray || emojiStickers.isNotEmpty()) Color(0xFF25D366) else Color.White
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            photoStickerPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        modifier = Modifier.testTag("attach_photo_sticker_button")
+                    ) {
+                        Icon(
+                            Icons.Default.PhotoLibrary,
+                            contentDescription = "Attach Picture as Sticker",
+                            tint = if (!attachedPhotoStickerData.isNullOrBlank()) Color(0xFF25D366) else Color.White
+                        )
                     }
                     // (T) Font switcher & Bold
                     IconButton(onClick = {
@@ -1626,33 +2025,72 @@ fun FullScreenStatusEditorDialog(
                 }
             }
 
-            // Stickers Tray Pop-up
+            // Stickers & Zoomable Emoji + Photo Sticker Tray Pop-up
             if (showStickerTray) {
                 val stickers = listOf("❤️", "🔥", "😂", "🎉", "✨", "💯", "😎", "🥳", "💙", "🙏", "⭐", "🚀")
                 Surface(
-                    color = Color.Black.copy(alpha = 0.85f),
+                    color = Color.Black.copy(alpha = 0.88f),
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .offset(y = 66.dp)
                         .padding(horizontal = 16.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        stickers.forEach { s ->
-                            Text(
-                                text = s,
-                                style = MaterialTheme.typography.titleLarge,
-                                modifier = Modifier.clickable {
-                                    appliedStickers.add(s)
-                                    showStickerTray = false
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                onClick = {
+                                    photoStickerPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                color = Color(0xFF008069),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                    Text("Pic Sticker", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                                 }
-                            )
+                            }
+                            stickers.forEach { s ->
+                                Text(
+                                    text = s,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    modifier = Modifier.clickable {
+                                        val count = emojiStickers.size
+                                        val newId = "em_${System.currentTimeMillis()}_$count"
+                                        val offsetStep = (count % 4 - 1.5f) * 0.08f
+                                        emojiStickers.add(
+                                            StoryEmojiSticker(
+                                                id = newId,
+                                                emoji = s,
+                                                offsetX = offsetStep,
+                                                offsetY = -0.10f + (count % 3) * 0.06f,
+                                                scale = 1.25f
+                                            )
+                                        )
+                                        selectedEmojiId = newId
+                                        showStickerTray = false
+                                    }
+                                )
+                            }
                         }
+                        Text(
+                            text = "Pinch or drag any emoji or picture sticker to resize & move",
+                            color = Color.White.copy(alpha = 0.72f),
+                            style = MaterialTheme.typography.labelSmall
+                        )
                     }
                 }
             }
@@ -1787,15 +2225,21 @@ fun FullScreenStatusEditorDialog(
                                 currentMode == "photo" && mediaData != null -> "photo"
                                 else -> "text"
                             }
-                            val mediaToPublish = when (finalMode) {
+                            val primaryMedia = when (finalMode) {
                                 "photo" -> mediaData
                                 "voice" -> recordedVoiceData
                                 else -> null
                             }
+                            val mediaToPublish = StoryMediaHelper.packMediaWithSticker(
+                                primaryMedia = primaryMedia,
+                                stickerPhotoData = attachedPhotoStickerData
+                            )
                             val encodedCaptionOrText = StoryAttachmentCodec.encode(
                                 cleanText = captionText.trim(),
                                 mediaKind = if (finalMode == "photo") mediaKind else "photo",
-                                music = if (finalMode == "voice" || mediaKind == "gif") null else attachedMusic
+                                music = if (finalMode == "voice" || mediaKind == "gif") null else attachedMusic,
+                                emojis = emojiStickers.toList(),
+                                photoSticker = if (!attachedPhotoStickerData.isNullOrBlank()) photoStickerTransform else null
                             )
                             onPublishStatus(
                                 finalMode,
@@ -1893,14 +2337,20 @@ fun StoryViewerDialog(
     replies: List<StoryReply>,
     allStories: List<StoryItem> = emptyList(),
     publicProfiles: List<PublicProfile> = emptyList(),
+    myReadReceiptsEnabled: Boolean = true,
+    storyExpiryHours: Long = 24L,
+    statusArchiveEnabled: Boolean = false,
+    resolveFirstViewMillis: (StoryItem, String) -> Long? = { s, uid -> s.viewerTimestamps[uid] },
     onDismiss: () -> Unit,
-    onToggleLike: () -> Unit,
-    onSendReply: (String) -> Unit,
+    onMarkViewed: (StoryItem) -> Unit = {},
+    onToggleLike: (StoryItem) -> Unit,
+    onSendReply: (StoryItem, String) -> Unit,
+    onForwardStory: (StoryItem, PublicProfile) -> Unit = { _, _ -> },
     onDeleteStory: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
     val palette = LocalKchatPalette.current
     var replyText by remember { mutableStateOf("") }
-    val liked = story.likedBy.contains(currentUserId)
 
     // Sequence of slides for the author
     val authorSequence = remember(allStories, story.authorId) {
@@ -1911,10 +2361,84 @@ fun StoryViewerDialog(
         mutableIntStateOf(authorSequence.indexOfFirst { it.id == story.id }.coerceAtLeast(0))
     }
     val currentStory = authorSequence.getOrElse(currentSlideIndex) { story }
+    val liked = currentStory.likedBy.contains(currentUserId)
     val isMyStory = currentStory.authorId == currentUserId
 
     var showAnalyticsSheet by remember { mutableStateOf(false) }
     var confirmDeleteDialog by remember { mutableStateOf(false) }
+    var showViewerMenu by remember { mutableStateOf(false) }
+    var forwardTargetStory by remember { mutableStateOf<StoryItem?>(null) }
+
+    LaunchedEffect(currentStory.id) {
+        onMarkViewed(currentStory)
+    }
+
+    // Parse Music, Media Kind, Clean Caption, Zoomable Emojis & Photo Sticker Transform
+    val storyMeta = remember(currentStory.id, currentStory.text, currentStory.caption) {
+        StoryAttachmentCodec.parse(currentStory.text, currentStory.caption)
+    }
+    val (primaryMediaData, stickerPhotoData) = remember(currentStory.id, currentStory.mediaData) {
+        StoryMediaHelper.splitMediaAndSticker(currentStory.mediaData)
+    }
+
+    // Auto-slide progression & hold-to-pause state
+    var slideProgress by remember(currentStory.id) { mutableStateOf(0f) }
+    var isPaused by remember(currentStory.id) { mutableStateOf(false) }
+    var contentAreaSize by remember { mutableStateOf(IntSize.Zero) }
+    val slideDurationMs = remember(currentStory.id, storyMeta.mediaKind) {
+        when {
+            currentStory.storyType == "voice" -> 12_000L
+            currentStory.storyType == "image" && storyMeta.mediaKind == "video" -> 12_000L
+            else -> 6_000L
+        }
+    }
+
+    LaunchedEffect(
+        currentStory.id,
+        isPaused,
+        showAnalyticsSheet,
+        confirmDeleteDialog,
+        showViewerMenu,
+        forwardTargetStory,
+        replyText
+    ) {
+        val tickMs = 50L
+        while (slideProgress < 1f) {
+            delay(tickMs)
+            val pausedByModal = isPaused ||
+                showAnalyticsSheet ||
+                confirmDeleteDialog ||
+                showViewerMenu ||
+                forwardTargetStory != null ||
+                replyText.isNotEmpty()
+            if (!pausedByModal) {
+                slideProgress = (slideProgress + tickMs.toFloat() / slideDurationMs.toFloat()).coerceAtMost(1f)
+            }
+        }
+        if (currentSlideIndex < authorSequence.size - 1) {
+            currentSlideIndex++
+        } else {
+            onDismiss()
+        }
+    }
+
+    // Voice playback support for Audio stories
+    val viewerVoiceManager = remember(context) { VoiceNoteManager(context) }
+    var isPlayingVoice by remember(currentStory.id) { mutableStateOf(false) }
+    DisposableEffect(currentStory.id) {
+        if (currentStory.storyType == "voice" && !primaryMediaData.isNullOrBlank()) {
+            isPlayingVoice = true
+            viewerVoiceManager.playDataUri(primaryMediaData) {
+                isPlayingVoice = false
+            }
+        } else {
+            viewerVoiceManager.stopPlayback()
+            isPlayingVoice = false
+        }
+        onDispose {
+            viewerVoiceManager.stopPlayback()
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1924,10 +2448,11 @@ fun StoryViewerDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .background(if (currentStory.storyType == "image") Color.Black else Color(currentStory.backgroundColor))
+                .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(16.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Segmented Thin Progress Bars across top indicating slide sequence
+                // Segmented Thin Progress Bars across top indicating auto-sliding progress
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1937,7 +2462,7 @@ fun StoryViewerDialog(
                     authorSequence.forEachIndexed { idx, _ ->
                         val progress = when {
                             idx < currentSlideIndex -> 1f
-                            idx == currentSlideIndex -> 1f
+                            idx == currentSlideIndex -> slideProgress
                             else -> 0f
                         }
                         LinearProgressIndicator(
@@ -1954,30 +2479,108 @@ fun StoryViewerDialog(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Top Header: Avatar, Name, Time Ago, Close
+                // Top Header: Back arrow, Profile photo, "My status" (or contact name), Exact time posted, Three-dot menu
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        KchatAvatar(name = currentStory.authorName, photoData = currentStory.authorPhotoData, size = 40.dp)
-                        Column {
-                            Text(currentStory.authorName, color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(formatShortTime(currentStory.createdAt), color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("story_viewer_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = Color.White
+                            )
+                        }
+                        KchatAvatar(
+                            name = if (isMyStory) "My status" else currentStory.authorName,
+                            photoData = currentStory.authorPhotoData,
+                            size = 40.dp
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isMyStory) "My status" else currentStory.authorName,
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = formatExactStoryTime(currentStory.createdAt),
+                                color = Color.White.copy(alpha = 0.78f),
+                                style = MaterialTheme.typography.labelSmall
+                            )
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onDismiss) {
-                            Icon(Icons.Default.Close, contentDescription = "Close story", tint = Color.White)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (isPaused) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    text = "Paused",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { showViewerMenu = true },
+                                modifier = Modifier.testTag("story_viewer_more_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = "Story menu",
+                                    tint = Color.White
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showViewerMenu,
+                                onDismissRequest = { showViewerMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Forward") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = null) },
+                                    onClick = {
+                                        showViewerMenu = false
+                                        forwardTargetStory = currentStory
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Share") },
+                                    leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                                    onClick = {
+                                        showViewerMenu = false
+                                        shareStoryExternally(context, currentStory)
+                                    }
+                                )
+                                if (isMyStory) {
+                                    DropdownMenuItem(
+                                        text = { Text("Delete", color = palette.danger) },
+                                        leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = palette.danger) },
+                                        onClick = {
+                                            showViewerMenu = false
+                                            confirmDeleteDialog = true
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
 
-                // Parse Music, Media Kind (Photo / Video / GIF), and Clean Caption
-                val storyMeta = remember(currentStory.id, currentStory.text, currentStory.caption) {
-                    StoryAttachmentCodec.parse(currentStory.text, currentStory.caption)
-                }
                 val viewerAudioEngine = remember { StoryMusicAudioEngine() }
                 DisposableEffect(currentStory.id) {
                     val m = storyMeta.music
@@ -1989,20 +2592,21 @@ fun StoryViewerDialog(
                     onDispose { viewerAudioEngine.stop() }
                 }
 
-                // Interactive Content Area (Left tap = previous slide, Right tap = next slide)
+                // Interactive Content Area (Hold to pause; Tap Left = previous slide, Tap Right = next slide)
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .onSizeChanged { contentAreaSize = it },
                     contentAlignment = Alignment.Center
                 ) {
                     if (currentStory.storyType == "image") {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             when (storyMeta.mediaKind) {
                                 "video" -> {
-                                    if (!currentStory.mediaData.isNullOrBlank()) {
+                                    if (!primaryMediaData.isNullOrBlank()) {
                                         StoryVideoPlayer(
-                                            uriString = currentStory.mediaData,
+                                            uriString = primaryMediaData,
                                             muted = storyMeta.music != null,
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -2011,9 +2615,9 @@ fun StoryViewerDialog(
                                     }
                                 }
                                 "gif" -> {
-                                    if (!currentStory.mediaData.isNullOrBlank()) {
+                                    if (!primaryMediaData.isNullOrBlank()) {
                                         StoryGifView(
-                                            mediaData = currentStory.mediaData,
+                                            mediaData = primaryMediaData,
                                             contentScale = ContentScale.Fit,
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -2022,7 +2626,7 @@ fun StoryViewerDialog(
                                     }
                                 }
                                 else -> {
-                                    val bmp = remember(currentStory.mediaData) { decodeDataUriBitmap(currentStory.mediaData) }
+                                    val bmp = remember(primaryMediaData) { decodeDataUriBitmap(primaryMediaData) }
                                     if (bmp != null) {
                                         Image(
                                             bitmap = bmp.asImageBitmap(),
@@ -2047,6 +2651,27 @@ fun StoryViewerDialog(
                         ) {
                             Icon(Icons.Default.RecordVoiceOver, contentDescription = null, tint = palette.accent, modifier = Modifier.size(64.dp))
                             Text("Voice story", color = Color.White, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                            if (!primaryMediaData.isNullOrBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (isPlayingVoice) {
+                                            viewerVoiceManager.stopPlayback()
+                                            isPlayingVoice = false
+                                        } else {
+                                            isPlayingVoice = true
+                                            viewerVoiceManager.playDataUri(primaryMediaData) { isPlayingVoice = false }
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPlayingVoice) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = if (isPlayingVoice) "Pause voice" else "Play voice",
+                                        tint = Color.White
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(if (isPlayingVoice) "Playing Audio..." else "Play Audio", color = Color.White)
+                                }
+                            }
                             if (storyMeta.cleanText.isNotBlank()) {
                                 Text(storyMeta.cleanText, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodyMedium)
                             }
@@ -2078,7 +2703,42 @@ fun StoryViewerDialog(
                         }
                     }
 
-                    // Render Music Sticker if attached (for Text/Music-only, Photo, or Video)
+                    // Full-area Gesture Layer behind zoomable stickers: Hold to Pause + Tap Left/Right
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(currentStory.id, currentSlideIndex, authorSequence.size) {
+                                detectTapGestures(
+                                    onPress = {
+                                        isPaused = true
+                                        try {
+                                            tryAwaitRelease()
+                                        } finally {
+                                            isPaused = false
+                                        }
+                                    },
+                                    onTap = { offset ->
+                                        val widthPx = contentAreaSize.width.takeIf { it > 0 } ?: size.width
+                                        val goPrev = offset.x < widthPx * 0.35f
+                                        if (goPrev) {
+                                            if (currentSlideIndex > 0) {
+                                                currentSlideIndex--
+                                            } else {
+                                                slideProgress = 0f
+                                            }
+                                        } else {
+                                            if (currentSlideIndex < authorSequence.size - 1) {
+                                                currentSlideIndex++
+                                            } else {
+                                                onDismiss()
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                    )
+
+                    // Render Music Sticker if attached (pinch-to-zoom supported)
                     if (storyMeta.music != null) {
                         StoryMusicStickerCard(
                             attachment = storyMeta.music,
@@ -2087,53 +2747,72 @@ fun StoryViewerDialog(
                         )
                     }
 
-                    // Invisible touch pads to step forward and backward
-                    Row(modifier = Modifier.fillMaxSize()) {
-                        Box(
-                            modifier = Modifier
-                                .weight(0.35f)
-                                .fillMaxSize()
-                                .clickable {
-                                    if (currentSlideIndex > 0) currentSlideIndex--
-                                    else onDismiss()
-                                }
+                    // Render Zoomable Photo Sticker (works on Word, Photo, Video, GIF, Audio)
+                    if (!stickerPhotoData.isNullOrBlank()) {
+                        ZoomablePhotoStickerOverlay(
+                            stickerDataUri = stickerPhotoData,
+                            transform = storyMeta.photoSticker ?: StoryPhotoStickerTransform(),
+                            editable = false,
+                            modifier = Modifier.align(Alignment.Center)
                         )
-                        Box(
-                            modifier = Modifier
-                                .weight(0.65f)
-                                .fillMaxSize()
-                                .clickable {
-                                    if (currentSlideIndex < authorSequence.size - 1) currentSlideIndex++
-                                    else onDismiss()
-                                }
+                    }
+
+                    // Render Zoomable Emojis (pinch-to-zoom supported in viewer)
+                    storyMeta.emojis.forEach { em ->
+                        ZoomableEmojiStickerOverlay(
+                            sticker = em,
+                            editable = false,
+                            modifier = Modifier.align(Alignment.Center)
                         )
                     }
                 }
 
-                // Bottom Section: Analytics (if own status) OR Reactions & Reply (if other's status)
+                val profilesByUid = remember(publicProfiles) { publicProfiles.associateBy { it.userId } }
+                val visibleViewers = remember(currentStory, currentUserId, myReadReceiptsEnabled, profilesByUid) {
+                    StoryViewerPrivacyRules.visibleStoryViewers(
+                        story = currentStory,
+                        myUserId = currentUserId,
+                        myReadReceiptsOn = myReadReceiptsEnabled,
+                        profilesByUid = profilesByUid,
+                        fallbackTimestampProvider = { _, viewerUid -> resolveFirstViewMillis(currentStory, viewerUid) }
+                    )
+                }
+
+                // Bottom Bar: Eye + View Count (Own Story) OR Quick Reactions + Like Heart + Reply Bar (Contact's Story)
                 if (isMyStory) {
-                    // Swiping up or clicking opens Viewers & Analytics Bottom Sheet
-                    Surface(
-                        onClick = { showAnalyticsSheet = true },
-                        color = Color.Black.copy(alpha = 0.5f),
-                        shape = RoundedCornerShape(16.dp),
+                    // Swiping up or tapping the eye opens the "Viewed by" drawer
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .padding(vertical = 6.dp)
+                            .pointerInput(currentStory.id) {
+                                detectVerticalDragGestures { _, dragAmount ->
+                                    if (dragAmount < -18f) {
+                                        showAnalyticsSheet = true
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
+                        Surface(
+                            onClick = { showAnalyticsSheet = true },
+                            color = Color.Black.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier.testTag("story_viewer_eye_button")
                         ) {
-                            Icon(Icons.Default.Visibility, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "${currentStory.viewedBy.size} views • Swipe up",
-                                color = Color.White,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Default.Visibility, contentDescription = "Viewers", tint = Color.White, modifier = Modifier.size(22.dp))
+                                Text(
+                                    text = "${visibleViewers.size}",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 } else {
@@ -2150,29 +2829,29 @@ fun StoryViewerDialog(
                                 text = em,
                                 style = MaterialTheme.typography.headlineMedium,
                                 modifier = Modifier
-                                    .clickable { onSendReply(em) }
+                                    .clickable { onSendReply(currentStory, em) }
                                     .padding(4.dp)
                             )
                         }
                     }
 
-                    // Reply privately bar
+                    // Reply bar + Heart icon
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        IconButton(onClick = onToggleLike) {
+                        IconButton(onClick = { onToggleLike(currentStory) }) {
                             Icon(
                                 imageVector = if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                                 contentDescription = "Like story",
-                                tint = if (liked) palette.accent else Color.White
+                                tint = if (liked) Color(0xFF25D366) else Color.White
                             )
                         }
                         OutlinedTextField(
                             value = replyText,
                             onValueChange = { replyText = it },
-                            placeholder = { Text("Reply privately...", color = Color.White.copy(alpha = 0.6f)) },
+                            placeholder = { Text("Reply...", color = Color.White.copy(alpha = 0.6f)) },
                             singleLine = true,
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = Color.White,
@@ -2183,7 +2862,7 @@ fun StoryViewerDialog(
                         Button(
                             onClick = {
                                 if (replyText.isNotBlank()) {
-                                    onSendReply(replyText)
+                                    onSendReply(currentStory, replyText)
                                     replyText = ""
                                 }
                             },
@@ -2195,13 +2874,17 @@ fun StoryViewerDialog(
         }
     }
 
-    // Viewers & Analytics Bottom Sheet (for own status)
+    // "Viewed by" Drawer (Own story analytics with Forward & Delete icons)
     if (showAnalyticsSheet) {
-        val viewerUids = currentStory.viewedBy.filter { it != currentUserId }
-        val viewerProfiles = remember(viewerUids, publicProfiles) {
-            viewerUids.mapNotNull { uid ->
-                publicProfiles.firstOrNull { it.userId == uid } ?: PublicProfile(userId = uid, username = "Contact")
-            }
+        val profilesByUid = remember(publicProfiles) { publicProfiles.associateBy { it.userId } }
+        val visibleViewers = remember(currentStory, currentUserId, myReadReceiptsEnabled, profilesByUid) {
+            StoryViewerPrivacyRules.visibleStoryViewers(
+                story = currentStory,
+                myUserId = currentUserId,
+                myReadReceiptsOn = myReadReceiptsEnabled,
+                profilesByUid = profilesByUid,
+                fallbackTimestampProvider = { _, viewerUid -> resolveFirstViewMillis(currentStory, viewerUid) }
+            )
         }
 
         ModalBottomSheet(
@@ -2213,7 +2896,7 @@ fun StoryViewerDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2221,39 +2904,56 @@ fun StoryViewerDialog(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.Visibility, contentDescription = null, tint = palette.accent)
+                        Icon(Icons.Default.Visibility, contentDescription = null, tint = Color(0xFF25D366))
                         Text(
-                            text = "Viewed by ${currentStory.viewedBy.size}",
+                            text = "Viewed by ${visibleViewers.size}",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = palette.text
                         )
                     }
                     Row {
-                        IconButton(onClick = { confirmDeleteDialog = true }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete Story", tint = palette.danger)
+                        IconButton(
+                            onClick = { forwardTargetStory = currentStory },
+                            modifier = Modifier.testTag("viewed_by_forward_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = "Forward Story", tint = palette.accent)
                         }
-                        IconButton(onClick = { /* Share action */ }) {
-                            Icon(Icons.Default.Share, contentDescription = "Forward / Share", tint = palette.accent)
+                        IconButton(
+                            onClick = { confirmDeleteDialog = true },
+                            modifier = Modifier.testTag("viewed_by_delete_button")
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete Story", tint = palette.danger)
                         }
                     }
                 }
 
                 HorizontalDivider(color = palette.border)
 
-                if (viewerProfiles.isEmpty()) {
+                if (!myReadReceiptsEnabled) {
                     Text(
-                        text = "No views yet. Stories automatically disappear after 24 hours.",
+                        text = "Read receipts are turned off. Turn on Read receipts in Settings > Privacy to see who viewed your story.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.muted,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else if (visibleViewers.isEmpty()) {
+                    Text(
+                        text = "No contact views yet. Viewer lists disappear after ${storyExpiryHours} hours${if (statusArchiveEnabled) " unless saved in Status Archive" else ""}.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.muted,
                         modifier = Modifier.padding(vertical = 12.dp)
                     )
                 } else {
                     LazyColumn(
-                        modifier = Modifier.height(200.dp),
+                        modifier = Modifier.height(220.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(viewerProfiles, key = { it.userId }) { p ->
+                        items(visibleViewers, key = { it.profile.userId }) { viewer ->
+                            val viewedTs = viewer.viewedAtMillis?.let { ms ->
+                                com.google.firebase.Timestamp(java.util.Date(ms))
+                            } ?: currentStory.createdAt
+                            val exactTimeLabel = formatExactStoryTime(viewedTs)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2261,18 +2961,43 @@ fun StoryViewerDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                KchatAvatar(name = p.username, photoData = p.photoData, size = 42.dp)
+                                KchatAvatar(name = viewer.profile.username, photoData = viewer.profile.photoData, size = 42.dp)
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(p.username, color = palette.text, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                    Text("Viewed today", color = palette.muted, style = MaterialTheme.typography.labelSmall)
+                                    Text(viewer.profile.username, color = palette.text, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text(exactTimeLabel, color = palette.muted, style = MaterialTheme.typography.labelSmall)
                                 }
-                                Icon(Icons.Default.Visibility, contentDescription = null, tint = palette.onlineGreen, modifier = Modifier.size(16.dp))
+                                if (viewer.liked) {
+                                    Icon(Icons.Default.Favorite, contentDescription = "Liked story", tint = Color(0xFF25D366), modifier = Modifier.size(18.dp))
+                                } else {
+                                    Icon(Icons.Default.Visibility, contentDescription = null, tint = palette.onlineGreen, modifier = Modifier.size(16.dp))
+                                }
                             }
                         }
                     }
                 }
+
+                Text(
+                    text = "Only first-time views are counted · ${storyExpiryHours}h limit${if (statusArchiveEnabled) " · Status Archive On" else ""}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.muted,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
             }
         }
+    }
+
+    val forwardTarget = forwardTargetStory
+    if (forwardTarget != null) {
+        ForwardStoryPickerDialog(
+            story = forwardTarget,
+            publicProfiles = publicProfiles,
+            currentUserId = currentUserId,
+            onDismiss = { forwardTargetStory = null },
+            onSelectPeer = { peer ->
+                onForwardStory(forwardTarget, peer)
+                forwardTargetStory = null
+            }
+        )
     }
 
     if (confirmDeleteDialog) {
@@ -2359,43 +3084,146 @@ fun PhotoStoryComposerDialog(
 @Composable
 fun MyStatusDialog(
     myStories: List<StoryItem>,
+    publicProfiles: List<PublicProfile> = emptyList(),
+    currentUserId: String = "",
+    myReadReceiptsEnabled: Boolean = true,
+    storyExpiryHours: Long = 24L,
     onDismiss: () -> Unit,
     onViewStory: (StoryItem) -> Unit,
+    onForwardStory: (StoryItem, PublicProfile) -> Unit = { _, _ -> },
     onDeleteStory: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val palette = LocalKchatPalette.current
+    var forwardTarget by remember { mutableStateOf<StoryItem?>(null) }
+    val profilesByUid = remember(publicProfiles) { publicProfiles.associateBy { it.userId } }
+    val activeStories = remember(myStories) {
+        val now = System.currentTimeMillis()
+        myStories.filter { item -> item.expiresAtMillis > now }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("My Active Stories") },
+        containerColor = palette.panel,
+        title = {
+            Column {
+                Text("My status", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = palette.text)
+                Text("Active stories (${storyExpiryHours}h limit)", style = MaterialTheme.typography.labelSmall, color = palette.muted)
+            }
+        },
         text = {
-            if (myStories.isEmpty()) {
-                Text("No active story updates.", color = palette.muted)
+            if (activeStories.isEmpty()) {
+                Text("No active story updates right now.", color = palette.muted)
             } else {
-                LazyColumn(modifier = Modifier.height(240.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(myStories, key = { it.id }) { s ->
+                LazyColumn(modifier = Modifier.height(280.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(activeStories, key = { it.id }) { s ->
+                        var itemMenuExpanded by remember(s.id) { mutableStateOf(false) }
+                        val parsed = StoryAttachmentCodec.parse(s.text, s.caption)
+                        val title = parsed.cleanText.ifBlank {
+                            parsed.music?.let { "♪ ${it.track.title} - ${it.track.artist}" }
+                                ?: when (s.storyType) {
+                                    "voice" -> "Voice story"
+                                    "image" -> if (parsed.mediaKind == "video") "Video story" else "Photo story"
+                                    else -> "Story update"
+                                }
+                        }
+                        val visibleViewers = StoryViewerPrivacyRules.visibleStoryViewers(
+                            story = s,
+                            myUserId = currentUserId,
+                            myReadReceiptsOn = myReadReceiptsEnabled,
+                            profilesByUid = profilesByUid
+                        )
+                        val hasLikes = visibleViewers.any { it.liked } || (myReadReceiptsEnabled && s.likedBy.isNotEmpty())
+                        val likesCount = if (myReadReceiptsEnabled) s.likedBy.size else 0
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(palette.panel2)
                                 .clickable { onViewStory(s) }
-                                .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                val parsed = StoryAttachmentCodec.parse(s.text, s.caption)
-                                val title = parsed.cleanText.ifBlank {
-                                    parsed.music?.let { "♪ ${it.track.title} - ${it.track.artist}" } ?: "Story update"
-                                }
-                                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    "${s.viewedBy.size} views · ${s.likedBy.size} likes",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.accent
-                                )
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .border(2.dp, Color(0xFF25D366), CircleShape)
+                                    .padding(2.dp)
+                            ) {
+                                StoryThumbnailBadge(story = s, size = 44.dp)
                             }
-                            IconButton(onClick = { onDeleteStory(s.id) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete story", tint = palette.danger)
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(title, color = palette.text, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "${visibleViewers.size} views",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.accent,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    if (hasLikes) {
+                                        Icon(
+                                            imageVector = Icons.Default.Favorite,
+                                            contentDescription = "Liked",
+                                            tint = Color(0xFF25D366),
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "$likesCount",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF25D366),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Text(
+                                        text = "· ${formatRelativeStoryTime(s.createdAt)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Box {
+                                IconButton(
+                                    onClick = { itemMenuExpanded = true },
+                                    modifier = Modifier.testTag("story_item_more_${s.id}")
+                                ) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "Story item actions", tint = palette.text)
+                                }
+                                DropdownMenu(
+                                    expanded = itemMenuExpanded,
+                                    onDismissRequest = { itemMenuExpanded = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Forward") },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = null) },
+                                        onClick = {
+                                            itemMenuExpanded = false
+                                            forwardTarget = s
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Share") },
+                                        leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                                        onClick = {
+                                            itemMenuExpanded = false
+                                            shareStoryExternally(context, s)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Delete", color = palette.danger) },
+                                        leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = palette.danger) },
+                                        onClick = {
+                                            itemMenuExpanded = false
+                                            onDeleteStory(s.id)
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -2404,14 +3232,35 @@ fun MyStatusDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
     )
+
+    val pendingForward = forwardTarget
+    if (pendingForward != null) {
+        ForwardStoryPickerDialog(
+            story = pendingForward,
+            publicProfiles = publicProfiles,
+            currentUserId = currentUserId,
+            onDismiss = { forwardTarget = null },
+            onSelectPeer = { peer ->
+                onForwardStory(pendingForward, peer)
+                forwardTarget = null
+            }
+        )
+    }
 }
 
 @Composable
 fun StatusPrivacyDialog(
     selectedAudience: String,
+    selectedExpiryHours: Long = 24L,
+    statusArchiveEnabled: Boolean = false,
+    archivedStoriesCount: Int = 0,
     onSelect: (String) -> Unit,
+    onSelectExpiryHours: (Long) -> Unit = {},
+    onToggleStatusArchive: (Boolean) -> Unit = {},
+    onOpenStatusArchive: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
+    val palette = LocalKchatPalette.current
     val options = listOf(
         "all_contacts" to "My Contacts",
         "except" to "My Contacts Except...",
@@ -2420,20 +3269,194 @@ fun StatusPrivacyDialog(
     )
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Story Privacy") },
+        containerColor = palette.panel,
+        title = { Text("Story Privacy & Expiry", color = palette.text) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Who can see my stories", style = MaterialTheme.typography.labelLarge, color = palette.accent, fontWeight = FontWeight.Bold)
                 options.forEach { (key, label) ->
                     FilterChip(
                         selected = selectedAudience == key,
-                        onClick = { onSelect(key); onDismiss() },
+                        onClick = { onSelect(key) },
                         label = { Text(label) },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+
+                HorizontalDivider(color = palette.border)
+                Text("Story expiry limit", style = MaterialTheme.typography.labelLarge, color = palette.accent, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StoryViewerPrivacyRules.allowedExpiryHours.forEach { hrs ->
+                        FilterChip(
+                            selected = selectedExpiryHours == hrs,
+                            onClick = { onSelectExpiryHours(hrs) },
+                            label = { Text("${hrs}h") },
+                            modifier = Modifier.testTag("story_expiry_chip_${hrs}h")
+                        )
+                    }
+                }
+                Text(
+                    text = "Viewer lists disappear after ${selectedExpiryHours} hours unless Status Archive is enabled.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.muted
+                )
+
+                HorizontalDivider(color = palette.border)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Status Archive", style = MaterialTheme.typography.titleSmall, color = palette.text, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Keep expired stories and their viewer lists saved locally",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.muted
+                        )
+                    }
+                    Switch(
+                        checked = statusArchiveEnabled,
+                        onCheckedChange = onToggleStatusArchive,
+                        modifier = Modifier.testTag("story_privacy_archive_switch")
+                    )
+                }
+                if (statusArchiveEnabled) {
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenStatusArchive()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("View Status Archive ($archivedStoriesCount)")
+                    }
+                }
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }
+    )
+}
+
+@Composable
+fun StatusArchiveDialog(
+    archivedStories: List<StoryItem>,
+    statusArchiveEnabled: Boolean,
+    publicProfiles: List<PublicProfile>,
+    currentUserId: String,
+    myReadReceiptsEnabled: Boolean,
+    onToggleStatusArchive: (Boolean) -> Unit,
+    onViewStory: (StoryItem) -> Unit,
+    onDeleteStory: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalKchatPalette.current
+    val profilesByUid = remember(publicProfiles) { publicProfiles.associateBy { it.userId } }
+    val nowMs = System.currentTimeMillis()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.panel,
+        title = {
+            Column {
+                Text("Status Archive", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = palette.text)
+                Text(
+                    text = if (statusArchiveEnabled) "Saved stories & viewer lists after expiry" else "Turn on Status Archive to keep viewer lists after expiry",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.muted
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.panel2)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Enable Status Archive", color = palette.text, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Switch(
+                        checked = statusArchiveEnabled,
+                        onCheckedChange = onToggleStatusArchive,
+                        modifier = Modifier.testTag("status_archive_dialog_switch")
+                    )
+                }
+                if (!statusArchiveEnabled) {
+                    Text(
+                        text = "Stories and viewer lists disappear once their 6h, 12h, or 24h limit ends.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.muted
+                    )
+                } else if (archivedStories.isEmpty()) {
+                    Text(
+                        text = "No archived stories yet. Your stories will appear here automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.muted
+                    )
+                } else {
+                    LazyColumn(modifier = Modifier.height(260.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(archivedStories, key = { it.id }) { s ->
+                            val parsed = StoryAttachmentCodec.parse(s.text, s.caption)
+                            val title = parsed.cleanText.ifBlank {
+                                parsed.music?.let { "♪ ${it.track.title} - ${it.track.artist}" }
+                                    ?: when (s.storyType) {
+                                        "voice" -> "Voice story"
+                                        "image" -> if (parsed.mediaKind == "video") "Video story" else "Photo story"
+                                        else -> "Story update"
+                                    }
+                            }
+                            val expired = s.expiresAtMillis <= nowMs
+                            val viewers = StoryViewerPrivacyRules.visibleStoryViewers(
+                                story = s,
+                                myUserId = currentUserId,
+                                myReadReceiptsOn = myReadReceiptsEnabled,
+                                profilesByUid = profilesByUid
+                            )
+                            val likesCount = if (myReadReceiptsEnabled) s.likedBy.size else 0
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(palette.panel2)
+                                    .clickable { onViewStory(s) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                StoryThumbnailBadge(story = s, size = 44.dp)
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(title, color = palette.text, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("${viewers.size} views", style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                                        if (likesCount > 0) {
+                                            Icon(Icons.Default.Favorite, contentDescription = "Liked", tint = Color(0xFF25D366), modifier = Modifier.size(13.dp))
+                                            Text("$likesCount", style = MaterialTheme.typography.labelSmall, color = Color(0xFF25D366), fontWeight = FontWeight.Bold)
+                                        }
+                                        Text(
+                                            text = if (expired) "· Expired" else "· Active",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (expired) palette.muted else Color(0xFF25D366)
+                                        )
+                                    }
+                                    Text(formatExactStoryTime(s.createdAt), style = MaterialTheme.typography.labelSmall, color = palette.muted)
+                                }
+                                IconButton(onClick = { onDeleteStory(s.id) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete archived story", tint = palette.danger)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
     )
 }
 

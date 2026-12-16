@@ -409,3 +409,73 @@ test("UserAccount sans font and ChatGroup description are accepted", async () =>
   );
 });
 
+test("Story viewerTimestamps, like updates, and PublicProfile readReceipts follow rules", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlie = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const ts = nowPast();
+
+  await assertSucceeds(
+    alice.collection("profiles").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      username: "Alice",
+      usernameLower: "alice",
+      about: "Available",
+      onlineStatus: true,
+      lastSeenLabel: "Online",
+      readReceipts: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    alice.collection("profiles").doc(ALICE_UID).update({
+      readReceipts: false,
+      updatedAt: nowPast(),
+    })
+  );
+
+  await assertSucceeds(
+    alice.collection("stories").doc("story_views_1").set({
+      authorId: ALICE_UID,
+      authorName: "Alice",
+      storyType: "text",
+      text: "Check my views!",
+      backgroundColor: 0xFF063B46,
+      fontStyle: "sans",
+      textAlign: "center",
+      bold: false,
+      italic: false,
+      audience: "all_contacts",
+      visibleToUids: [ALICE_UID, BOB_UID],
+      allowSharing: true,
+      likedBy: [],
+      viewedBy: [],
+      viewerTimestamps: {},
+      replyCount: 0,
+      expiresAtMillis: Date.now() + 21600000,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Visible viewer Bob records first-view timestamp and like
+  await assertSucceeds(
+    bob.collection("stories").doc("story_views_1").update({
+      viewedBy: [BOB_UID],
+      viewerTimestamps: { [BOB_UID]: Date.now() },
+      likedBy: [BOB_UID],
+      updatedAt: nowPast(),
+    })
+  );
+
+  // Charlie (not in visibleToUids) cannot update views
+  await assertFails(
+    charlie.collection("stories").doc("story_views_1").update({
+      viewedBy: [BOB_UID, CHARLIE_UID],
+      updatedAt: nowPast(),
+    })
+  );
+});
+
+

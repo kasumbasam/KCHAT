@@ -123,13 +123,16 @@ import com.example.data.PublicProfile
 import com.example.data.SqlStorageStats
 import com.example.data.UiState
 import com.example.data.UserAccount
+import com.example.ui.theme.ChatFontSize
 import com.example.ui.theme.KchatBubbleThemes
 import com.example.ui.theme.KchatFontOption
 import com.example.ui.theme.LocalKchatPalette
+import com.example.util.AppPreferencesStore
 import com.example.util.DeviceDriverSnapshot
 import com.example.util.KchatDriverCoordinator
 import com.example.util.NetworkAdapterState
 import com.example.util.SavedAccountSummary
+import com.example.util.WifiTransferStatus
 
 enum class SettingsSection {
     HUB, PROFILE, PRIVACY, CHAT_SETTINGS, CHAT_FOLDERS, SOUNDS, AUTOMATION, GENERAL, DEVICES, BACKUP, SYSTEM_DRIVERS, SECURITY
@@ -154,7 +157,7 @@ fun SettingsHubTabContent(
             SettingsMenuRowData(SettingsSection.PROFILE, "Account", "Privacy, security, change number", Icons.Default.Person),
             SettingsMenuRowData(SettingsSection.CHAT_SETTINGS, "Chats", "Theme, wallpapers, chat history", Icons.AutoMirrored.Filled.Chat),
             SettingsMenuRowData(SettingsSection.SOUNDS, "Notifications", "Message, group & call tones", Icons.Default.Notifications),
-            SettingsMenuRowData(SettingsSection.BACKUP, "Storage and Data", "Network usage, backups & export", Icons.Default.DataUsage),
+            SettingsMenuRowData(SettingsSection.BACKUP, "Storage and Data", "Network usage, auto-download & proxy", Icons.Default.DataUsage),
             SettingsMenuRowData(SettingsSection.PRIVACY, "App Lock", "Lock KCHAT with PIN & privacy", Icons.Default.Lock),
             SettingsMenuRowData(SettingsSection.GENERAL, "Language", "Language, app icon & browser", Icons.Default.Language),
             SettingsMenuRowData(SettingsSection.SECURITY, "Help", "Recovery code, linked devices & FAQ", Icons.AutoMirrored.Filled.HelpOutline)
@@ -420,10 +423,44 @@ fun ProfileSettingsScreen(
     isFlushingOutbox: Boolean = false,
     adaptiveMediaEnabled: Boolean = true,
     onRefreshAndFlush: () -> Unit = {},
-    onSetAdaptiveMediaEnabled: (Boolean) -> Unit = {}
+    onSetAdaptiveMediaEnabled: (Boolean) -> Unit = {},
+    statusArchiveEnabled: Boolean = false,
+    archivedStoriesCount: Int = 0,
+    onSetStatusArchive: (Boolean) -> Unit = {},
+    onOpenStatusArchive: () -> Unit = {},
+    publicProfiles: List<PublicProfile> = emptyList(),
+    themeModePreference: String = "dark",
+    defaultChatTheme: String = "default",
+    defaultChatWallpaper: String = "",
+    defaultCustomWallpaperData: String? = null,
+    mediaVisibilityEnabled: Boolean = true,
+    chatFontSize: ChatFontSize = ChatFontSize.MEDIUM,
+    voiceTranscriptsEnabled: Boolean = true,
+    keepChatsArchived: Boolean = true,
+    backupConfig: ChatBackupConfig = ChatBackupConfig(),
+    wifiTransferStatus: WifiTransferStatus = WifiTransferStatus.Idle,
+    onSetThemeMode: (String) -> Unit = {},
+    onSetDefaultChatAppearance: (String, String, String?, Boolean) -> Unit = { _, _, _, _ -> },
+    onSetMediaVisibility: (Boolean) -> Unit = {},
+    onSetChatFontSize: (ChatFontSize) -> Unit = {},
+    onSetVoiceTranscripts: (Boolean) -> Unit = {},
+    onSetKeepChatsArchived: (Boolean) -> Unit = {},
+    onUpdateBackupConfig: (String?, String?, Boolean?, Boolean?) -> Unit = { _, _, _, _ -> },
+    onCreateAndSaveBackup: (String?, (String, String) -> Unit) -> Unit = { _, _ -> },
+    onRestoreBackupPayload: (String, String?, () -> Unit, () -> Unit) -> Unit = { _, _, _, _ -> },
+    onStartWifiTransferHosting: () -> Unit = {},
+    onStopWifiTransferHosting: () -> Unit = {},
+    onReceiveWifiTransfer: (String, String, String) -> Unit = { _, _, _ -> },
+    onResetWifiTransferState: () -> Unit = {},
+    onExportIndividualChat: (Boolean, String, String, (String, String) -> Unit) -> Unit = { _, _, _, _ -> },
+    onArchiveAllChats: () -> Unit = {},
+    onClearAllMessages: () -> Unit = {},
+    onDeleteAllChats: () -> Unit = {},
+    onShowToast: (String) -> Unit = {}
 ) {
     val palette = LocalKchatPalette.current
     val context = LocalContext.current
+    val appPrefs = remember(context) { AppPreferencesStore(context) }
     var section by remember(initialSection) { mutableStateOf(initialSection) }
     var confirmDelete by remember { mutableStateOf(false) }
     var showSetPinDialog by remember { mutableStateOf(false) }
@@ -463,13 +500,13 @@ fun ProfileSettingsScreen(
                             SettingsSection.HUB -> "Settings"
                             SettingsSection.PROFILE -> "Account & Profile"
                             SettingsSection.PRIVACY -> "App Lock & Privacy"
-                            SettingsSection.CHAT_SETTINGS -> "Chat Settings & Fonts"
+                            SettingsSection.CHAT_SETTINGS -> "Chats"
                             SettingsSection.CHAT_FOLDERS -> "Chat Folders"
-                            SettingsSection.SOUNDS -> "Notifications & Voice FX"
+                            SettingsSection.SOUNDS -> "Notifications"
                             SettingsSection.AUTOMATION -> "Chat Automation (AI Bot)"
                             SettingsSection.GENERAL -> "Language & General"
                             SettingsSection.DEVICES -> "Linked Devices"
-                            SettingsSection.BACKUP -> "Storage, Data & Backups"
+                            SettingsSection.BACKUP -> "Storage and Data"
                             SettingsSection.SYSTEM_DRIVERS -> "Network Adapters & Drivers"
                             SettingsSection.SECURITY -> "Help & Account Security"
                         },
@@ -688,7 +725,7 @@ fun ProfileSettingsScreen(
                                 data = SettingsMenuRowData(
                                     section = SettingsSection.CHAT_SETTINGS,
                                     title = "Chat Theme",
-                                    subtitle = "Obsidian Blue",
+                                    subtitle = KchatBubbleThemes.resolve(defaultChatTheme, palette.isLight).label,
                                     icon = Icons.AutoMirrored.Filled.Chat
                                 ),
                                 onClick = { section = SettingsSection.CHAT_SETTINGS }
@@ -700,7 +737,11 @@ fun ProfileSettingsScreen(
                                 data = SettingsMenuRowData(
                                     section = SettingsSection.CHAT_SETTINGS,
                                     title = "Wallpaper",
-                                    subtitle = "Change chat wallpaper",
+                                    subtitle = when {
+                                        defaultCustomWallpaperData != null -> "Custom Photo"
+                                        defaultChatWallpaper.isBlank() -> "Default Pattern"
+                                        else -> defaultChatWallpaper.replaceFirstChar { it.uppercase() }
+                                    },
                                     icon = Icons.Default.Image
                                 ),
                                 onClick = { section = SettingsSection.CHAT_SETTINGS }
@@ -811,75 +852,45 @@ fun ProfileSettingsScreen(
             }
 
             SettingsSection.CHAT_SETTINGS -> {
-                val isLight = userAccount?.theme == "light"
-                val currentFont = userAccount?.font ?: "sans"
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    PrivacySwitchRow(
-                        title = "Enter Key Sends Message",
-                        subtitle = "Send immediately with keyboard Enter/Send action",
-                        checked = enterToSend,
-                        onCheckedChange = onSetEnterToSend
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(palette.panel).padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text("Light Theme", style = MaterialTheme.typography.titleMedium, color = palette.text)
-                            Text("Switch between Midnight Navy and Crisp Light", style = MaterialTheme.typography.bodySmall, color = palette.muted)
-                        }
-                        Switch(
-                            checked = isLight,
-                            onCheckedChange = { checked ->
-                                onUpdateUserPreferences(
-                                    mapOf("theme" to if (checked) "light" else "dark"),
-                                    "Theme updated"
-                                )
-                            }
-                        )
-                    }
-
-                    Text("KCHAT Font Style", style = MaterialTheme.typography.titleMedium, color = palette.text)
-                    KchatFontOption.entries.forEach { opt ->
-                        val selected = currentFont == opt.key
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (selected) palette.primaryBlue.copy(alpha = 0.18f) else palette.panel)
-                                .border(1.dp, if (selected) palette.primaryBlue else palette.border, RoundedCornerShape(12.dp))
-                                .clickable {
-                                    onUpdateUserPreferences(mapOf("font" to opt.key), "Font set to ${opt.displayName}")
-                                }
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column {
-                                Text(
-                                    text = opt.displayName,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontFamily = opt.fontFamily),
-                                    color = palette.text
-                                )
-                                Text(
-                                    text = "The quick cyan wave chats cleanly.",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = opt.fontFamily),
-                                    color = palette.muted
-                                )
-                            }
-                            if (selected) {
-                                Icon(Icons.Default.Check, contentDescription = "Selected", tint = palette.accent)
-                            }
-                        }
-                    }
-                }
+                ChatsSettingsDetailSection(
+                    currentUserId = currentUserId,
+                    userAccount = userAccount,
+                    contacts = contacts,
+                    privateChats = privateChats,
+                    groups = groups,
+                    publicProfiles = publicProfiles,
+                    themeModePreference = themeModePreference,
+                    defaultChatTheme = defaultChatTheme,
+                    defaultChatWallpaper = defaultChatWallpaper,
+                    defaultCustomWallpaperData = defaultCustomWallpaperData,
+                    enterToSend = enterToSend,
+                    mediaVisibilityEnabled = mediaVisibilityEnabled,
+                    chatFontSize = chatFontSize,
+                    voiceTranscriptsEnabled = voiceTranscriptsEnabled,
+                    keepChatsArchived = keepChatsArchived,
+                    backupConfig = backupConfig,
+                    wifiTransferStatus = wifiTransferStatus,
+                    onSetThemeMode = onSetThemeMode,
+                    onSetDefaultChatAppearance = onSetDefaultChatAppearance,
+                    onUpdateUserPreferences = onUpdateUserPreferences,
+                    onSetEnterToSend = onSetEnterToSend,
+                    onSetMediaVisibility = onSetMediaVisibility,
+                    onSetChatFontSize = onSetChatFontSize,
+                    onSetVoiceTranscripts = onSetVoiceTranscripts,
+                    onSetKeepChatsArchived = onSetKeepChatsArchived,
+                    onUpdateBackupConfig = onUpdateBackupConfig,
+                    onCreateAndSaveBackup = onCreateAndSaveBackup,
+                    onRestoreBackupPayload = onRestoreBackupPayload,
+                    onStartWifiTransferHosting = onStartWifiTransferHosting,
+                    onStopWifiTransferHosting = onStopWifiTransferHosting,
+                    onReceiveWifiTransfer = onReceiveWifiTransfer,
+                    onResetWifiTransferState = onResetWifiTransferState,
+                    onExportIndividualChat = onExportIndividualChat,
+                    onArchiveAllChats = onArchiveAllChats,
+                    onClearAllMessages = onClearAllMessages,
+                    onDeleteAllChats = onDeleteAllChats,
+                    onShowToast = onShowToast
+                )
             }
 
             SettingsSection.PRIVACY -> {
@@ -967,7 +978,7 @@ fun ProfileSettingsScreen(
                     )
                     PrivacySwitchRow(
                         title = "Read Receipts",
-                        subtitle = "Let others see blue double ticks",
+                        subtitle = "Blue ticks & story viewer lists (if off, neither you nor contacts see story views)",
                         checked = acc?.readReceipts ?: true,
                         onCheckedChange = { onUpdateUserPreferences(mapOf("readReceipts" to it), null) }
                     )
@@ -983,6 +994,33 @@ fun ProfileSettingsScreen(
                         checked = acc?.dndMode ?: false,
                         onCheckedChange = { onUpdateUserPreferences(mapOf("dndMode" to it), null) }
                     )
+
+                    Text("Story Expiry Limit", style = MaterialTheme.typography.titleMedium, color = palette.text)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        listOf(6L to "6 hours", 12L to "12 hours", 24L to "24 hours").forEach { (hrs, lbl) ->
+                            FilterChip(
+                                selected = (acc?.storyExpiryHours ?: 24L) == hrs,
+                                onClick = { onUpdateUserPreferences(mapOf("storyExpiryHours" to hrs), "Story limit set to $lbl") },
+                                label = { Text(lbl) },
+                                modifier = Modifier.testTag("settings_story_expiry_${hrs}h")
+                            )
+                        }
+                    }
+
+                    PrivacySwitchRow(
+                        title = "Status Archive",
+                        subtitle = "Keep expired stories and their viewer lists after ${acc?.storyExpiryHours ?: 24L}h",
+                        checked = statusArchiveEnabled,
+                        onCheckedChange = onSetStatusArchive
+                    )
+                    if (statusArchiveEnabled) {
+                        OutlinedButton(
+                            onClick = onOpenStatusArchive,
+                            modifier = Modifier.fillMaxWidth().testTag("settings_open_status_archive")
+                        ) {
+                            Text("Open Status Archive ($archivedStoriesCount)")
+                        }
+                    }
 
                     Text("Default Disappearing Timer", style = MaterialTheme.typography.titleMedium, color = palette.text)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
@@ -1060,11 +1098,10 @@ fun ProfileSettingsScreen(
             }
 
             SettingsSection.SOUNDS -> {
-                SoundAndVoiceSettingsSection(
-                    userAccount = userAccount,
-                    onUpdateUserPreferences = onUpdateUserPreferences,
-                    onRequestNotificationPermission = onRequestNotificationPermission,
-                    hasNotificationPermission = hasNotificationPermission
+                NotificationsSettingsSection(
+                    appPrefs = appPrefs,
+                    contacts = contacts,
+                    onShowToast = onShowToast
                 )
             }
 
@@ -1208,71 +1245,14 @@ fun ProfileSettingsScreen(
             }
 
             SettingsSection.BACKUP -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    TechGlassCard(highlighted = true, modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = sqlStorageStats.engineName,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = palette.accent,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Saved Accounts on Device: ${sqlStorageStats.savedAccountsCount} · Extracted Contacts: ${sqlStorageStats.totalExtractedContacts} · Registered Matches: ${sqlStorageStats.registeredDeviceContactsCount}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.text
-                            )
-                            if (sqlStorageStats.lastSyncTimestampMs > 0L) {
-                                Text(
-                                    text = "Last SQL Sync: ${android.text.format.DateFormat.format("MMM d, HH:mm", sqlStorageStats.lastSyncTimestampMs)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.muted
-                                )
-                            }
-                        }
-                    }
-                    Text(
-                        "Last export: ${userAccount?.lastBackupText ?: "Not backed up yet"}",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = palette.text
-                    )
-                    Text(
-                        "Your KCHAT accounts, device-extracted registered contacts, messages, and settings are cached locally in the WAL relational SQL store and synced in real time with Cloud Firestore.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.muted
-                    )
-                    Button(
-                        onClick = {
-                            val summary = buildString {
-                                appendLine("KCHAT Chat Backup Summary for ${userAccount?.username ?: "User"}")
-                                appendLine("Contacts: ${contacts.size}")
-                                appendLine("Registered Device Contacts: ${sqlStorageStats.registeredDeviceContactsCount}")
-                                appendLine("Conversations: ${privateChats.size}")
-                                privateChats.forEach { c ->
-                                    appendLine("- ${c.participantNames.joinToString(" & ")}: ${c.lastMessageText}")
-                                }
-                            }
-                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                action = Intent.ACTION_SEND
-                                putExtra(Intent.EXTRA_TEXT, summary)
-                                type = "text/plain"
-                            }
-                            context.startActivity(Intent.createChooser(sendIntent, "Export KCHAT Summary"))
-                            onUpdateUserPreferences(mapOf("lastBackupText" to "Exported on device"), "Backup exported")
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.primaryBlue, contentColor = Color.White),
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Export Chat Summary") }
-                }
+                StorageAndDataSettingsSection(
+                    appPrefs = appPrefs,
+                    privateChats = privateChats,
+                    groups = groups,
+                    contacts = contacts,
+                    currentUserId = currentUserId,
+                    onShowToast = onShowToast
+                )
             }
 
             SettingsSection.SYSTEM_DRIVERS -> {

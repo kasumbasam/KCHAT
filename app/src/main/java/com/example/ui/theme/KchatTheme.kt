@@ -1,5 +1,6 @@
 package com.example.ui.theme
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -35,13 +36,33 @@ enum class KchatFontOption(
     }
 }
 
-enum class KchatThemeMode(val key: String) {
-    DARK("dark"),
-    LIGHT("light");
+enum class KchatThemeMode(val key: String, val label: String) {
+    LIGHT("light", "Light"),
+    DARK("dark", "Dark"),
+    SYSTEM("system", "System Default");
 
     companion object {
-        fun fromKey(key: String?): KchatThemeMode =
-            if (key == "light") LIGHT else DARK
+        fun fromKey(key: String?): KchatThemeMode = when (key) {
+            "light" -> LIGHT
+            "system" -> SYSTEM
+            else -> DARK
+        }
+    }
+}
+
+enum class ChatFontSize(
+    val key: String,
+    val label: String,
+    val messageSp: Int,
+    val lineHeightSp: Int
+) {
+    SMALL("small", "Small", 13, 18),
+    MEDIUM("medium", "Medium", 15, 21),
+    LARGE("large", "Large", 19, 26);
+
+    companion object {
+        fun fromKey(key: String?): ChatFontSize =
+            entries.firstOrNull { it.key == key } ?: MEDIUM
     }
 }
 
@@ -157,8 +178,14 @@ fun KchatTheme(
     fontOption: KchatFontOption = KchatFontOption.SANS,
     content: @Composable () -> Unit
 ) {
-    val palette = if (themeMode == KchatThemeMode.LIGHT) LightKchatPalette else DarkKchatPalette
-    val colorScheme = if (themeMode == KchatThemeMode.LIGHT) {
+    val isSystemDark = isSystemInDarkTheme()
+    val useLight = when (themeMode) {
+        KchatThemeMode.LIGHT -> true
+        KchatThemeMode.DARK -> false
+        KchatThemeMode.SYSTEM -> !isSystemDark
+    }
+    val palette = if (useLight) LightKchatPalette else DarkKchatPalette
+    val colorScheme = if (useLight) {
         lightColorScheme(
             primary = palette.primaryBlue,
             onPrimary = Color.White,

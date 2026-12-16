@@ -90,4 +90,73 @@ class StoryMusicCodecTest {
         assertEquals(MusicStickerStyle.CASSETTE, MusicStickerStyle.fromKey("cassette"))
         assertEquals(MusicStickerStyle.BANNER, MusicStickerStyle.fromKey("banner"))
     }
+
+    @Test
+    fun `encode and parse preserves zoomable emojis and photo sticker transform`() {
+        val emojis = listOf(
+            StoryEmojiSticker(id = "e1", emoji = "🔥", offsetX = -0.20f, offsetY = 0.14f, scale = 2.40f),
+            StoryEmojiSticker(id = "e2", emoji = "❤️", offsetX = 0.30f, offsetY = -0.15f, scale = 1.65f)
+        )
+        val photoTransform = StoryPhotoStickerTransform(offsetX = 0.12f, offsetY = -0.25f, scale = 1.80f)
+
+        val encoded = StoryAttachmentCodec.encode(
+            cleanText = "Feeling blessed",
+            mediaKind = "video",
+            music = null,
+            emojis = emojis,
+            photoSticker = photoTransform
+        )
+
+        val parsed = StoryAttachmentCodec.parse(rawText = encoded, rawCaption = null)
+        assertEquals("Feeling blessed", parsed.cleanText)
+        assertEquals("video", parsed.mediaKind)
+        assertEquals(2, parsed.emojis.size)
+        assertEquals("🔥", parsed.emojis[0].emoji)
+        assertEquals(-0.20f, parsed.emojis[0].offsetX, 0.02f)
+        assertEquals(0.14f, parsed.emojis[0].offsetY, 0.02f)
+        assertEquals(2.40f, parsed.emojis[0].scale, 0.02f)
+        assertEquals("❤️", parsed.emojis[1].emoji)
+        assertEquals(1.65f, parsed.emojis[1].scale, 0.02f)
+        assertNotNull(parsed.photoSticker)
+        assertEquals(0.12f, parsed.photoSticker!!.offsetX, 0.02f)
+        assertEquals(-0.25f, parsed.photoSticker!!.offsetY, 0.02f)
+        assertEquals(1.80f, parsed.photoSticker!!.scale, 0.02f)
+    }
+
+    @Test
+    fun `pack and split media with photo sticker works for text, photo, video, and voice stories`() {
+        val sticker = "data:image/jpeg;base64,STICKER123"
+
+        // Word/text story (no primary media)
+        val textPacked = StoryMediaHelper.packMediaWithSticker(null, sticker)
+        val (textMain, textSticker) = StoryMediaHelper.splitMediaAndSticker(textPacked)
+        assertNull(textMain)
+        assertEquals(sticker, textSticker)
+
+        // Photo/Video/Voice story (has primary media)
+        val voiceAudio = "data:audio/mp4;base64,AUDIO456"
+        val voicePacked = StoryMediaHelper.packMediaWithSticker(voiceAudio, sticker)
+        val (voiceMain, voiceSticker) = StoryMediaHelper.splitMediaAndSticker(voicePacked)
+        assertEquals(voiceAudio, voiceMain)
+        assertEquals(sticker, voiceSticker)
+
+        // No sticker returns original primary media cleanly
+        val plain = StoryMediaHelper.packMediaWithSticker(voiceAudio, null)
+        val (plainMain, plainSticker) = StoryMediaHelper.splitMediaAndSticker(plain)
+        assertEquals(voiceAudio, plainMain)
+        assertNull(plainSticker)
+    }
+
+    @Test
+    fun `relative and exact story timestamps format as expected`() {
+        val now = 1_765_879_200_000L
+        val justNow = com.google.firebase.Timestamp(java.util.Date(now - 20_000L))
+        val fiveMinsAgo = com.google.firebase.Timestamp(java.util.Date(now - 5L * 60_000L))
+        val twoHoursAgo = com.google.firebase.Timestamp(java.util.Date(now - 2L * 3_600_000L))
+
+        assertEquals("Just now", formatRelativeStoryTime(justNow, now))
+        assertEquals("5 minutes ago", formatRelativeStoryTime(fiveMinsAgo, now))
+        assertEquals("2 hours ago", formatRelativeStoryTime(twoHoursAgo, now))
+        assertTrue(formatExactStoryTime(justNow, now).startsWith("Today, "))
+    }
 }

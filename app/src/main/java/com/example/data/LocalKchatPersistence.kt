@@ -75,6 +75,7 @@ data class PublicProfileDto(
     val whoCanViewProfile: String = "everyone",
     val whoCanAddToGroups: String = "everyone",
     val whoCanInvite: String = "everyone",
+    val readReceipts: Boolean = true,
     val createdAt: TimestampDto? = null,
     val updatedAt: TimestampDto? = null
 )
@@ -218,6 +219,7 @@ data class StoryItemDto(
     val allowSharing: Boolean = true,
     val likedBy: List<String> = emptyList(),
     val viewedBy: List<String> = emptyList(),
+    val viewerTimestamps: Map<String, Long> = emptyMap(),
     val replyCount: Long = 0L,
     val taggedNames: List<String>? = null,
     val expiresAtMillis: Long = 0L,
@@ -353,13 +355,13 @@ internal fun UserAccountDto.toModel() = UserAccount(
 
 internal fun PublicProfile.toDto() = PublicProfileDto(
     id, userId, username, usernameLower, about, photoData, onlineStatus, lastSeenLabel,
-    whoCanSendMessages, whoCanViewProfile, whoCanAddToGroups, whoCanInvite,
+    whoCanSendMessages, whoCanViewProfile, whoCanAddToGroups, whoCanInvite, readReceipts,
     createdAt.toDto(), updatedAt.toDto()
 )
 
 internal fun PublicProfileDto.toModel() = PublicProfile(
     id, userId, username, usernameLower, about, photoData, onlineStatus, lastSeenLabel,
-    whoCanSendMessages, whoCanViewProfile, whoCanAddToGroups, whoCanInvite,
+    whoCanSendMessages, whoCanViewProfile, whoCanAddToGroups, whoCanInvite, readReceipts,
     createdAt.toTimestamp(), updatedAt.toTimestamp()
 )
 
@@ -436,14 +438,14 @@ internal fun CallRecordDto.toModel() = CallRecord(
 internal fun StoryItem.toDto() = StoryItemDto(
     id, authorId, authorName, authorPhotoData, storyType, text, mediaData, caption,
     backgroundColor, fontStyle, textAlign, bold, italic, audience, visibleToUids,
-    allowSharing, likedBy, viewedBy, replyCount, taggedNames, expiresAtMillis,
+    allowSharing, likedBy, viewedBy, viewerTimestamps, replyCount, taggedNames, expiresAtMillis,
     createdAt.toDto(), updatedAt.toDto()
 )
 
 internal fun StoryItemDto.toModel() = StoryItem(
     id, authorId, authorName, authorPhotoData, storyType, text, mediaData, caption,
     backgroundColor, fontStyle, textAlign, bold, italic, audience, visibleToUids,
-    allowSharing, likedBy, viewedBy, replyCount, taggedNames, expiresAtMillis,
+    allowSharing, likedBy, viewedBy, viewerTimestamps, replyCount, taggedNames, expiresAtMillis,
     createdAt.toTimestamp(), updatedAt.toTimestamp()
 )
 
