@@ -78,7 +78,7 @@ class WebsiteAiVerificationTests(unittest.TestCase):
                 {"instruction": "What is a database?", "output": "A database stores organised information."},
                 {"instruction": "How do fractions work?", "output": "A fraction represents part of a whole."},
             ]
-            dataset.write_text("\\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+            dataset.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
             result = namespace["ai_seed_knowledge_context"]("Explain Python programming", dataset_path=str(dataset))
             self.assertIn("What is Python used for?", result)
             self.assertNotIn("What is a database?", result)
@@ -103,7 +103,7 @@ class WebsiteAiVerificationTests(unittest.TestCase):
                 {"instruction": "Explain Python programming functions", "output": "Python programming functions basics."},
                 {"instruction": "Explain Python programming loops", "output": "Python programming loops basics."},
             ]
-            dataset.write_text("\\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+            dataset.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
             result = namespace["ai_seed_knowledge_context"]("Python programming", max_items=1, dataset_path=str(dataset))
             self.assertEqual(result.count("Question: "), 1)
 
