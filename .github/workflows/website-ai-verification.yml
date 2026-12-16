@@ -24,6 +24,8 @@ jobs:
           node-version: "20"
       - name: Compile production backend
         run: python -m py_compile backend.py
+      - name: Validate KCHAT AI fine-tuning candidate data
+        run: python .verify/validate_ai_training_data.py
       - name: Run website AI verification regression tests
         run: python .verify/website_ai_verification_test.py
       - name: Check inline website JavaScript syntax
