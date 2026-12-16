@@ -1875,7 +1875,7 @@ def ai_seed_knowledge_context(question, max_items=4, dataset_path=None):
     for _, _, prompt, answer in ranked[:max(1, min(int(max_items), 8))]:
         lines.append("Question: " + prompt[:500])
         lines.append("Verified answer: " + answer[:1800])
-    return "\\n".join(lines)
+    return "\n".join(lines)
 
 
 def ai_system_message(approved_memories, live_sources=None, knowledge_context=None):
