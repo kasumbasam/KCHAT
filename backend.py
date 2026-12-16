@@ -1794,7 +1794,50 @@ def ai_append_sources(answer, rows):
         lines.append("- [" + title + "](" + row["url"] + ") — " + row["publisher"][:80] + "; " + (row["published"] or "date unavailable")[:80])
     return answer.rstrip() + "\n" + "\n".join(lines)
 
-def ai_system_message(approved_memories, live_sources=None):
+def ai_seed_knowledge_context(question, max_items=4):
+    """Retrieve relevant, curated KCHAT AI teaching examples from the JSONL dataset."""
+    dataset_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ai-training", "kchat_seed_knowledge.jsonl")
+    try:
+        with open(dataset_path, "r", encoding="utf-8") as dataset_file:
+            rows = [json.loads(line) for line in dataset_file if line.strip()]
+    except FileNotFoundError:
+        return ""
+    except (OSError, json.JSONDecodeError) as error:
+        logging.warning("KCHAT AI knowledge dataset could not be read: %s", error)
+        return ""
+
+    stop_words = {"the", "and", "for", "that", "with", "this", "what", "when",
+                  "where", "which", "would", "could", "should", "please", "from",
+                  "have", "has", "was", "were", "are", "you", "your", "about",
+                  "into", "then", "than", "them", "they", "their", "there", "here",
+                  "how", "why", "who", "can", "will", "just", "now", "make"}
+    question_words = {word for word in re.findall(r"[a-z0-9_]{3,}", str(question or "").lower())
+                      if word not in stop_words}
+    if not question_words:
+        return ""
+
+    ranked = []
+    for row in rows:
+        prompt = str(row.get("instruction", "")).strip()
+        answer = str(row.get("output", "")).strip()
+        if not prompt or not answer:
+            continue
+        example_words = set(re.findall(r"[a-z0-9_]{3,}", (prompt + " " + answer).lower()))
+        overlap = len(question_words.intersection(example_words))
+        if overlap:
+            ranked.append((overlap, prompt, answer))
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    if not ranked:
+        return ""
+    selected = ranked[:max_items]
+    lines = ["CURATED KCHAT AI KNOWLEDGE (reference facts; use only when relevant):"]
+    for _, prompt, answer in selected:
+        lines.append("Question: " + prompt[:500])
+        lines.append("Verified answer: " + answer[:1800])
+    return "\\n".join(lines)
+
+
+def ai_system_message(approved_memories, live_sources=None, knowledge_context=None):
     instructions = (
         "You are KCHAT AI, the helpful, capable assistant built into the KCHAT app. "
         "Your priority is to understand the complete request and deliver the result the user actually asked for. "
@@ -1824,9 +1867,12 @@ def ai_system_message(approved_memories, live_sources=None):
         "If a requested result cannot fit in one response, finish a coherent section, clearly label it as Part 1 or the appropriate part, state what remains, and invite the user to say continue. Never pretend an incomplete response is complete."
     )
     source_context = ai_sources_context(live_sources or [])
+    knowledge_context = str(knowledge_context or "").strip()
     return {
         "role": "system",
         "content": instructions + (
+            ("\\n\\n" + knowledge_context) if knowledge_context else ""
+        ) + (
             " The runtime date is " + datetime.now(timezone.utc).strftime("%Y-%m-%d") + " UTC. "
             "For time-sensitive questions, rely only on the supplied live search results. "
             "Distinguish confirmed facts, allegations, rumours and uncertainty. "
@@ -1971,9 +2017,10 @@ async def run_ai_exchange(account, conversation_id, latest_text, title_text=None
     if needs_live and not ai_live_sources_are_sufficient(live_rows, latest_text):
         raise AIUnavailableError("I couldn't verify this using at least two recent, independent publishers, so I won't guess. Please try again shortly.", status_code=503)
     approved_memories = ai_context_memories(account["id"], latest_text)
+    knowledge_context = ai_seed_knowledge_context(latest_text)
     answer = await generate_ai_answer(
         ai_client_for(token, account_id),
-        ai_system_message(approved_memories, live_rows),
+        ai_system_message(approved_memories, live_rows, knowledge_context),
         safe_messages
     )
     answer = ai_append_sources(answer, live_rows)
@@ -2121,7 +2168,8 @@ async def kchat_ai_chat(request: Request):
         if needs_live and not ai_live_sources_are_sufficient(live_rows, latest_text):
             return JSONResponse({"error": "I couldn't verify this using at least two recent, independent publishers, so I won't guess. Please try again shortly."}, status_code=503)
         approved_memories = ai_context_memories(account["id"], latest_text)
-        system_message = ai_system_message(approved_memories, live_rows)
+        knowledge_context = ai_seed_knowledge_context(latest_text)
+        system_message = ai_system_message(approved_memories, live_rows, knowledge_context)
         client = ai_client_for(token, account_id)
 
         async def stream_reply():
