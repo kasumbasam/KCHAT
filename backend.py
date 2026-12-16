@@ -1794,9 +1794,13 @@ def ai_append_sources(answer, rows):
         lines.append("- [" + title + "](" + row["url"] + ") — " + row["publisher"][:80] + "; " + (row["published"] or "date unavailable")[:80])
     return answer.rstrip() + "\n" + "\n".join(lines)
 
-def ai_seed_knowledge_context(question, max_items=4):
-    """Retrieve relevant, curated KCHAT AI teaching examples from the JSONL dataset."""
-    dataset_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ai-training", "kchat_seed_knowledge.jsonl")
+def ai_seed_knowledge_context(question, max_items=4, dataset_path=None):
+    """Retrieve the most relevant curated teaching examples using lightweight BM25 ranking."""
+    if dataset_path is None:
+        dataset_path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "ai-training", "kchat_seed_knowledge.jsonl"
+        )
     try:
         with open(dataset_path, "r", encoding="utf-8") as dataset_file:
             rows = [json.loads(line) for line in dataset_file if line.strip()]
@@ -1806,35 +1810,72 @@ def ai_seed_knowledge_context(question, max_items=4):
         logging.warning("KCHAT AI knowledge dataset could not be read: %s", error)
         return ""
 
-    stop_words = {"the", "and", "for", "that", "with", "this", "what", "when",
-                  "where", "which", "would", "could", "should", "please", "from",
-                  "have", "has", "was", "were", "are", "you", "your", "about",
-                  "into", "then", "than", "them", "they", "their", "there", "here",
-                  "how", "why", "who", "can", "will", "just", "now", "make"}
-    question_words = {word for word in re.findall(r"[a-z0-9_]{3,}", str(question or "").lower())
-                      if word not in stop_words}
-    if not question_words:
+    stop_words = {
+        "the", "and", "for", "that", "with", "this", "what", "when", "where",
+        "which", "would", "could", "should", "please", "from", "have", "has",
+        "was", "were", "are", "you", "your", "about", "into", "then", "than",
+        "them", "they", "their", "there", "here", "how", "why", "who", "can",
+        "will", "just", "now", "make", "does", "use", "used"
+    }
+
+    def terms(value):
+        return [
+            word for word in re.findall(r"[a-z0-9_]{2,}", str(value or "").lower())
+            if word not in stop_words
+        ]
+
+    query_terms = terms(question)
+    if not query_terms:
         return ""
 
-    ranked = []
+    documents = []
     for row in rows:
         prompt = str(row.get("instruction", "")).strip()
         answer = str(row.get("output", "")).strip()
-        if not prompt or not answer:
-            continue
-        example_words = set(re.findall(r"[a-z0-9_]{3,}", (prompt + " " + answer).lower()))
-        overlap = len(question_words.intersection(example_words))
-        if overlap:
-            ranked.append((overlap, prompt, answer))
-    ranked.sort(key=lambda item: item[0], reverse=True)
+        if prompt and answer:
+            documents.append((prompt, answer, terms(prompt), terms(answer)))
+
+    if not documents:
+        return ""
+
+    document_frequency = {}
+    for _, _, prompt_terms, answer_terms in documents:
+        for term in set(prompt_terms + answer_terms):
+            document_frequency[term] = document_frequency.get(term, 0) + 1
+
+    import math
+    average_length = sum(len(p) + len(a) for _, _, p, a in documents) / len(documents)
+    average_length = max(average_length, 1.0)
+    k1, b = 1.5, 0.75
+    ranked = []
+    for position, (prompt, answer, prompt_terms, answer_terms) in enumerate(documents):
+        combined = prompt_terms + answer_terms
+        frequencies = {}
+        for term in combined:
+            frequencies[term] = frequencies.get(term, 0) + 1
+        length = len(combined)
+        score = 0.0
+        for term in set(query_terms):
+            frequency = frequencies.get(term, 0)
+            if not frequency:
+                continue
+            df = document_frequency.get(term, 0)
+            inverse_frequency = math.log(1 + (len(documents) - df + 0.5) / (df + 0.5))
+            denominator = frequency + k1 * (1 - b + b * length / average_length)
+            score += inverse_frequency * (frequency * (k1 + 1) / denominator)
+            if term in prompt_terms:
+                score += 0.75
+        if score > 0:
+            ranked.append((score, -position, prompt, answer))
+
+    ranked.sort(reverse=True)
     if not ranked:
         return ""
-    selected = ranked[:max_items]
     lines = ["CURATED KCHAT AI KNOWLEDGE (reference facts; use only when relevant):"]
-    for _, prompt, answer in selected:
+    for _, _, prompt, answer in ranked[:max(1, min(int(max_items), 8))]:
         lines.append("Question: " + prompt[:500])
         lines.append("Verified answer: " + answer[:1800])
-    return "\n".join(lines)
+    return "\\n".join(lines)
 
 
 def ai_system_message(approved_memories, live_sources=None, knowledge_context=None):
